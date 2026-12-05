@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {getBridgeConfig,shellQuote} from './bridge-config.mjs';
-import {SshRoutes,routeFailureReason,classifySshFailure} from './ssh-routes.mjs';
+import {SshRoutes,routeFailureReason,classifySshFailure,sanitizedSshEnv} from './ssh-routes.mjs';
 const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 import {BRIDGE_PROTOCOL} from '../bridge-protocol.mjs';
 import {deliveryError} from './delivery-outcome.mjs';
@@ -109,8 +109,7 @@ export class SshTransport{
   }
   resetFlow(limits){this.out=new FlowSender(limits);this.input=new FlowReceiver(limits);}
   start(config){return new Promise((resolve,reject)=>{
-    const env={...process.env};
-    for(const key of Object.keys(env))if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key))delete env[key];
+    const env=sanitizedSshEnv();
     const args=this.routes.args(shellQuote(config.remoteRoot+'/start-transport')+' '+this.id,{connectTimeout:10,keepAlive:true});
     const proc=this.spawnProcess(config.sshExecutable,args,{env,stdio:['pipe','pipe','pipe'],windowsHide:true});
     this.proc=proc;this.ingress=unknownIngress();

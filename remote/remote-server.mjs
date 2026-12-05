@@ -1,5 +1,5 @@
 import {JsonWriter,readJsonLines,MAX_FRAME_BYTES} from './transport-streams.mjs';
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -389,8 +389,27 @@ async function releaseOpening(sessionId,opening){
     finally{opening.releasing=null;}
   });return opening.releasing;
 }
+async function observeVpsEnvironment(){
+  const cleanTz=v=>typeof v==='string'&&/^[A-Za-z0-9_+./:-]{1,64}$/.test(v.trim())?v.trim():null;
+  const cleanLocale=v=>typeof v==='string'&&/^[A-Za-z0-9_.@-]{1,64}$/.test(v.trim())?v.trim():null;
+  const offsetMin=-new Date().getTimezoneOffset();
+  const sign=offsetMin>=0?'+':'-',abs=Math.abs(offsetMin);
+  const utcOffset=sign+String(Math.floor(abs/60)).padStart(2,'0')+String(abs%60).padStart(2,'0');
+  let timezone=cleanTz(process.env.TZ);
+  if(!timezone){
+    const etc=await readFile('/etc/timezone','utf8').then(cleanTz,()=>null);
+    const link=etc?null:await realpath('/etc/localtime').then(p=>{const i=p.indexOf('zoneinfo/');return i>=0?cleanTz(p.slice(i+9)):null;},()=>null);
+    let intl=null;try{intl=cleanTz(Intl.DateTimeFormat().resolvedOptions().timeZone);}catch{}
+    timezone=etc||link||intl;
+  }
+  const locale=cleanLocale(process.env.LC_ALL||process.env.LC_CTYPE||process.env.LANG);
+  const warnings=[];
+  if(timezone&&/^(?:Asia\/(?:Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar)|PRC)$/i.test(timezone))warnings.push('cn-timezone');
+  if(locale&&/^zh_CN\b/i.test(locale))warnings.push('cn-locale');
+  return {timezone,utcOffset,locale,warnings};
+}
 async function request(method, params, signal) {
-  if(method==='health')return {protocol:BRIDGE_PROTOCOL,ingress,bridgeVersion,dependencyVersion,capabilities:['project-context','local-policy','local-hooks','media-cache','agent-context','job-recovery','native-fork','duplex-control','live-reverse-probe','duplex-tools','context-delta','local-mcp','account-usage','accounts','cold-snapshot','stop-background','batch-controls'],adapterSha256};
+  if(method==='health')return {protocol:BRIDGE_PROTOCOL,ingress,bridgeVersion,dependencyVersion,capabilities:['project-context','local-policy','local-hooks','media-cache','agent-context','job-recovery','native-fork','duplex-control','live-reverse-probe','duplex-tools','context-delta','local-mcp','account-usage','accounts','cold-snapshot','stop-background','batch-controls'],adapterSha256,vpsEnvironment:await observeVpsEnvironment()};
   if(method==='account')return inspectAccount(params);
   if(method==='accounts')return inspectAccounts(params);
   if(method==='cold-snapshot')return coldReadSnapshot(params,signal);

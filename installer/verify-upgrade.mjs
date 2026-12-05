@@ -2,7 +2,7 @@
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {remoteHealth} from '../plugin/diagnose.mjs';
+import {remoteHealth,sanitizeVpsEnvironment,vpsEnvironmentAdvice} from '../plugin/diagnose.mjs';
 import {runRouteCommand} from './route-command.mjs';
 import {validateConfig,getBridgeConfig} from '../plugin/runtime/bridge-config.mjs';
 import {verifyUpgradeHealth} from './upgrade-health.mjs';
@@ -26,6 +26,13 @@ try{
   const manifest=JSON.parse(await fs.readFile(new URL('../plugin/manifest.json',import.meta.url),'utf8'));
   verifyUpgradeHealth(report.health,{policy,selection:installed.remote.adapter,manifest});
   for(const c of ['project-context','local-policy','local-hooks','media-cache','agent-context','job-recovery','native-fork','duplex-control','live-reverse-probe','duplex-tools','context-delta'])assert.ok(report.health.capabilities.includes(c),c);
-  report.checks.push({name:'Remote official adapter loads and bridge protocol capabilities match',status:'PASS'});report.success=true;
+  report.checks.push({name:'Remote official adapter loads and bridge protocol capabilities match',status:'PASS'});
+  const vpsEnv=sanitizeVpsEnvironment(report.health.vpsEnvironment);
+  if(vpsEnv){
+    const advice=vpsEnvironmentAdvice(vpsEnv);
+    report.vpsEnvironment={...vpsEnv,...(advice?{advice}:{})};
+    report.checks.push({name:'VPS environment self-check (timezone & locale)',status:vpsEnv.warnings.length?'ADVISORY':'PASS',timezone:vpsEnv.timezone,utcOffset:vpsEnv.utcOffset,locale:vpsEnv.locale,...(advice?{advice}:{})});
+  }
+  report.success=true;
 }catch(error){report.success=false;report.error=error.stack;process.exitCode=1;}
 await fs.writeFile(new URL('verification-upgrade.json',import.meta.url),JSON.stringify(report,null,2));console.log(JSON.stringify(report));

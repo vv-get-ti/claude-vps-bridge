@@ -10,6 +10,16 @@ const helper=fileURLToPath(new URL('socks-connect.mjs',import.meta.url));
 const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 const label=/^[\p{L}][\p{L}\p{N}_-]{0,47}$/u;
 const reasons=new Set(['connection-failed','handshake-timeout','read-stalled','route-helper-unavailable']);
+
+// Strip local auth/model secrets and locale/timezone variables before spawning
+// SSH so Windows-side credentials or LANG/LC_*/TZ cannot leak onto the VPS.
+export function sanitizedSshEnv(source=process.env){
+  const env={...source};
+  for(const key of Object.keys(env)){
+    if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key)||/^(?:LANG|LANGUAGE|TZ|LC_.*)$/i.test(key))delete env[key];
+  }
+  return env;
+}
 // SSH/cloudflared stderr is reduced to a fixed category; the text itself (which
 // may contain addresses or hostnames) is never stored or reported.
 const failureKinds=[

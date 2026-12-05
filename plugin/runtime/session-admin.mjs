@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {replaceFile} from './atomic-file.mjs';
 import {shellQuote} from './bridge-config.mjs';
-import {SshRoutes} from './ssh-routes.mjs';
+import {SshRoutes,sanitizedSshEnv} from './ssh-routes.mjs';
 const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -59,7 +59,7 @@ export async function listBindings(state){
 
 function onRoute(config,route,command,request,{spawnProcess,timeoutMs,mutating}){
   return new Promise((resolve,reject)=>{
-    const env={...process.env};for(const key of Object.keys(env))if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key))delete env[key];
+    const env=sanitizedSshEnv();
     if(process.platform==='win32'){
       const sysRoot=env.SystemRoot||env.WINDIR||'C:\\Windows';
       const drive=env.SystemDrive||(path.win32.parse(sysRoot).root.replace(/\\$/,'')||'C:');

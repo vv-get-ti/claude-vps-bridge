@@ -24,7 +24,7 @@ Remove-Item Env:CLAUDE_VPS_CONFIG
 Claude 适配器能加载，结束时关闭临时进程；不启动反向隧道。
 它不代表当前桌面已加载磁盘上的新插件，也不代表 Claude 账号和实际业务已验收。
 
-输出按阶段说明本机版本、附件入口限制、SSH 路径与版本、远端 node-path 与 Claude 是否可执行、远端协议能力、
+输出按阶段说明本机版本、附件入口限制、SSH 路径与版本、远端 node-path 与 Claude 是否可执行、远端协议能力、VPS 时区与语言只读自检（`vps-environment`，详见 [VPS_ENVIRONMENT.md](VPS_ENVIRONMENT.md)）、
 任务与写入锁计数、可选浏览器依赖及会话最近一轮的实际模型记录。SSH 路径、会话/轮次标识用于定位，其余私人主机和项目路径隐藏，
 不读取任务日志、私有 MCP 配置或 Claude 凭据，不输出未过滤的异常文本。
 任务执行器尚未启动是正常空闲状态；可选工具未安装也不会作为核心失败。

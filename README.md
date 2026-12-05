@@ -1,131 +1,177 @@
 <p align="center">
-  <img src="plugin/icon.svg" width="80" height="80" alt="Claude VPS Bridge">
+  <img src="plugin/icon.svg" width="84" height="84" alt="Claude VPS Bridge">
 </p>
 
 <h1 align="center">Claude VPS Bridge</h1>
 
-<p align="center">Claude Code 在 VPS 运行，项目与工具留在本机。</p>
-
 <p align="center">
-  <a href="https://github.com/vv-get-ti/claude-vps-bridge/releases/latest">下载</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="docs/CONFIGURATION.md">配置</a> ·
-  <a href="docs/FAQ.md">常见问题</a>
+  <strong>给官方 Claude Code 提供固定、隔离的海外 VPS 运行环境，把代码、终端与开发工具留在 Windows 本机。</strong>
 </p>
 
-Claude VPS Bridge 是一个 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 插件。Claude Code 在 VPS 上运行并保存登录凭据，你在 Windows 本机选择项目、发送消息，使用本机文件和开发工具完成任务。
+<p align="center">
+  <img src="https://img.shields.io/badge/Plugin-v0.17.0-0f766e?style=flat-square" alt="Plugin v0.17.0">
+  <img src="https://img.shields.io/badge/Extension-v0.5.0-c2410c?style=flat-square" alt="Extension v0.5.0">
+  <img src="https://img.shields.io/badge/Host-CodexHost%200.20%2B-1e293b?style=flat-square" alt="CodexHost 0.20+">
+  <img src="https://img.shields.io/badge/License-LGPL--3.0-475569?style=flat-square" alt="LGPL-3.0">
+  <a href="https://qm.qq.com/q/o5UsgAevde"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-868912164-12b7f5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ交流群 868912164"></a>
+</p>
 
-## 功能
+<p align="center">
+  <a href="#为什么需要-claude-vps-bridge">为什么用它</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/VPS_ENVIRONMENT.md">VPS 隔离建议</a> ·
+  <a href="docs/CONFIGURATION.md">配置说明</a> ·
+  <a href="#文档地图">文档地图</a> ·
+  <a href="#交流与反馈">交流群</a>
+</p>
 
-- **使用本机项目**：读取和修改文件，运行本机程序、测试与构建。切换项目时自动绑定对应目录，同名但路径不同的项目分别管理。
-- **沿用项目配置**：加载项目规则、Skills 和支持的 `.claude` 配置。
-- **继续原来的工作**：打开原聊天即可续接远端会话，也可以 fork 出新的聊天分支。需要并行改代码时可使用 Git worktree。
-- **处理文件与附件**：将图片和 PDF 交给 Claude；视频等任务由 Claude 自行选择本机工具处理，生成的文件保存在本机。
-- **查看账号额度**：在 CodexHost 中查看用量与重置时间。
-- **管理 VPS 会话**：查看、归档、恢复和永久删除 VPS 上的 Claude 会话，也可以在 CodexHost 的导入界面里导入已有会话；清理孤立的缓存，检查并更新 VPS 上的 Claude Code。可选扩展提供 Desktop 与 Web 两端管理页面、原生右侧栏标签页以及不冲突的悬浮连接状态挂件。
+---
 
-支持 CodexHost 的 Agent 协作、群聊与原生计划面板，也可按需接入本机 MCP 工具。
+**Claude VPS Bridge** 是一个 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 插件。它让官方 **Claude Code** 长期驻留在你自己的 Linux VPS 中运行并保存登录凭据，你在 Windows 本机选择项目、发起对话，继续使用本机的代码仓库、终端、GPU、浏览器和开发工具完成任务。
+
+## 为什么需要 Claude VPS Bridge
+
+在本机直接跑 Claude Code，经常遇到代理节点频繁切换、本机时区/区域/环境变量与出口不一致导致断连或账号触发异常风控；而如果把整套代码搬到远程服务器开发，又用不了 Windows 本机的 IDE、GPU、浏览器和工具链。
+
+**Claude VPS Bridge 将「Claude Code 运行环境」与「本机开发环境」彻底拆开：**
+
+| 维度 | 本机直接运行 Claude Code | 代码搬去 VPS 远程开发 | **Claude VPS Bridge** |
+|---|---|---|---|
+| **出口 IP 与运行环境** | 随本机代理频繁变动，易与本地环境混杂 | 固定在 VPS，环境干净 | **固定在 VPS，与本机网络/环境变量隔离** |
+| **本机 IDE / 工具 / GPU** | 原生可用 | 受限于远端 Linux，无法用本机工具 | **全部留在 Windows 本机原生执行** |
+| **代码同步成本** | 无需同步 | 需要持续同步或远程挂载 | **无需整份同步，源码始终保存在本机** |
+| **本机连 VPS 稳定性** | — | 单路 SSH 断线即中断 | **支持直连 / SOCKS5 / Cloudflared 多路测速与无感容灾，且不改变 VPS 出口** |
+
+> **隔离与合规边界说明**：插件只桥接官方 Claude Code，不修改官方客户端、不伪造指纹、不提供账号或代理服务；发起 SSH 时会自动剥离本机敏感凭据以及 `LANG` / `LANGUAGE` / `TZ` / `LC_*` 等区域变量，防止污染远端环境，并在安装和诊断时提供 VPS 时区/语言只读自检。环境隔离有助于降低因网络抖动或特征混杂导致的异常风控风险，但不构成“零风控”承诺，详见 [VPS 纯净运行环境与隔离建议](docs/VPS_ENVIRONMENT.md)。
+
+## 核心特性
+
+### 1. 环境隔离与稳健传输
+- **凭据留在 VPS，传输与出口解耦**：本机无需安装或登录 Claude Code；支持配置多条 SSH 线路（`direct`、`socks5`、`cloudflared`），断线或卡顿时自动切换线路并接回原会话，**本机换线路不影响 VPS 对外出口**。
+- **SSH 区域变量隔离 + 安装自检**：连接 VPS 时自动屏蔽 Windows 本机凭据与区域/时区变量；安装和诊断时自动只读检查 VPS 时区与语言环境并给出非阻断提醒。
+- **低延迟与流控协议**：基于桥接协议 3 分块流控（小请求优先插队）、会话打开与轮次收尾合并往返、只读工具权限预取、长连接预热与增量快照。
+
+### 2. 原生级本机开发体验
+- **直接使用本机项目**：读取/修改 Windows 本机文件，运行 PowerShell、构建、测试与本机程序；切换项目自动绑定独立目录，支持 Git worktree 并行开发。
+- **沿用本机规则与能力**：自动加载项目 `CLAUDE.md` / `AGENTS.md`、`.claude/rules`、Skills 与受支持 Hooks，本机认证/代理设置不导入 VPS。
+- **原生附件与多模态**：支持 CodexHost 原生拖入/粘贴图片（VPS 端 0.22.0+ 作为原生图片块提交）与 PDF 读取，支持按会话内容哈希复用缓存；视频等任务由 Claude 调用本机工具处理。
+- **完整宿主协作**：支持冷读历史、草稿预热、多计费源与用量查询、会话续接与 fork、Agent 委派、群聊协作、原生计划面板，以及可选接入 Tavily（VPS）与 Playwright（本机隔离浏览器）。
+
+### 3. 可选扩展：VPS 会话管理与线路测速（v0.5.0）
+可选安装仓库自带的 [extension/](extension/) 扩展（支持 CodexHost Desktop 与 Web、自适应明/暗色主题，不装也不影响桥接核心功能）：
+- **全线路并发测速与一键切换**：同时测出各条 SSH 线路的冷握手耗时与真实对话往返延迟（ms），一键切换首选线路。
+- **VPS 会话生命周期管理**：按项目与闲置天数筛选，安全归档（带 SHA-256 清单，可恢复）、恢复与永久删除，自动清洗真实聊天标题，支持 CodexHost 原生导入。
+- **存储清理与 Claude 更新**：一键预览清理 VPS 孤立桥接数据、归档残留与过期本机日志；直接查看并调用官方 `claude update` 更新 VPS 端 Claude Code。
+- **零冲突悬浮连接挂件**：可拖动、可收起为极简圆点的连接状态胶囊，不占用侧栏独占槽位，与「侧栏委派树」等扩展和平共处。
+
+<details>
+<summary>点击查看扩展界面预览（示例数据截图）</summary>
+
+<p align="center">
+  <img src="extension/images/sessions.png" width="48%" alt="VPS 会话管理与线路测速">
+  <img src="extension/images/storage.png" width="48%" alt="存储清理与 Relay 状态">
+</p>
+
+</details>
+
+## 交流与反馈
+
+CC使用配置、VPS 隔离实践、AI使用分享或问题交流，欢迎加入 **蔚灵AI交流群**，或在 [GitHub Issues](https://github.com/vv-get-ti/claude-vps-bridge/issues) 提交脱敏反馈：
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/community-qq.png" width="240" alt="蔚灵AI交流群 QQ群二维码"><br>
+      <strong>QQ 交流群：868912164</strong><br>
+      <a href="https://qm.qq.com/q/o5UsgAevde">点击加入群聊【蔚灵AI交流群】</a>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/community-wechat.png" width="240" alt="蔚灵AI交流群 微信群二维码"><br>
+      <strong>微信交流群：蔚灵AI交流群</strong>
+    </td>
+  </tr>
+</table>
+
+## 工作原理
+
+Windows 本机插件通过主动发起的 SSH 连接 VPS 上的官方 Claude Code（无需开启 Windows SSH 服务）。Claude 发起工具请求后，由本机在选中的项目目录内执行，并将结果传回 VPS 原会话。
+
+![Claude VPS Bridge 架构：Claude Code 在 VPS 运行，通过 SSH 调用 Windows 本机文件与工具](docs/assets/architecture.svg)
+
+项目源码与生成结果始终保存在 Windows；登录凭据与原生聊天记录保存在 VPS。更多实现细节见 [架构与数据边界](docs/ARCHITECTURE.md)。
 
 ## 快速开始
 
-### 1. 准备环境
+### 第 1 步：准备两端环境
 
 | Windows 本机 | Linux x64 VPS |
 |---|---|
-| CodexHost 0.20.0 或更新版本、PowerShell 7、SSH 客户端、Python 3.11+、npm、ripgrep（`rg`） | Python 3、Bash、Node.js 24/npm、官方 Claude Code |
+| CodexHost `0.20.0+`、PowerShell 7、OpenSSH 客户端、Python `3.11+`、npm、ripgrep（`rg`） | Python 3、Bash、Node.js 24 / npm、官方 Claude Code |
 
-从 [CodexHost 官方发布页](https://github.com/BytePioneer-AI/codex-host/releases/latest)安装最新版宿主，在 VPS 上安装并登录 [Claude Code](https://code.claude.com/docs/en/setup)，再配置 Windows 到 VPS 的 SSH 连接。具体步骤见[安装指南](docs/SETUP.md)。
+1. 安装新版 [CodexHost](https://github.com/BytePioneer-AI/codex-host/releases/latest)。
+2. 在 VPS 上安装并登录官方 [Claude Code](https://code.claude.com/docs/en/setup)（建议先对照 [VPS 纯净运行环境建议](docs/VPS_ENVIRONMENT.md) 核对时区与语言）。
+3. 配置好 Windows 到 VPS 的免密 SSH 别名（详细步骤见 [安装指南](docs/SETUP.md)）。
 
-本机无需安装或登录 Claude Code，也无需开启 Windows SSH 服务。
+### 第 2 步：配置并安装插件
 
-> 只关闭再打开桌面窗口不会生效：插件由 CodexHost 的共享后台加载，它在窗口关闭后继续运行。安装或升级后请执行 `codexhost stop` 再打开 CodexHost，并用 `node .\plugin\diagnose.mjs` 确认 `plugin-activation` 为 `current`。
-
-### 2. 安装插件
-
-从 [Releases](https://github.com/vv-get-ti/claude-vps-bridge/releases/latest) 下载 `claude-vps-bridge-<版本>.zip` 并解压，在包含 `install.ps1` 的目录打开 PowerShell 7，执行：
+从 [Releases](https://github.com/vv-get-ti/claude-vps-bridge/releases/latest) 下载最新版本并解压（或克隆本仓库），在包含 `install.ps1` 的目录打开 **PowerShell 7** 执行：
 
 ```powershell
 python .\installer\configure.py --ssh-host my-linux-host --host-root 'D:\Apps\CodexHost'
 pwsh -NoProfile -File .\install.ps1
 ```
 
-将 `my-linux-host` 换成自己的 SSH 别名，`D:\Apps\CodexHost` 换成实际安装目录。`python` 需为 3.11 及以上版本，装有 Python 启动器时也可以用 `py -3`。
+> 将 `my-linux-host` 替换为你的 SSH 别名，`D:\Apps\CodexHost` 替换为实际的 CodexHost 安装目录（若 `codexhost` 已在 PATH 中可省略 `--host-root`）。安装完成时会自动执行两端校验和 VPS 时区/语言环境自检。
 
-安装脚本准备两端插件与依赖，保留配置和会话，不修改 CodexHost 程序文件。
+### 第 3 步：重启后台并开始使用
 
-### 3. 开始使用
+插件由 CodexHost 的共享后台进程加载，**只关闭再打开桌面窗口不会生效**。请先结束进行中的任务，再执行：
 
-先结束正在进行的任务，执行 `codexhost stop`（CodexHost 安装目录下的 `bin\codexhost.exe`）后重新打开 CodexHost，再选择一个本机项目，再选择 **Claude VPS Bridge**。可以先让它确认工作目录：
+```powershell
+codexhost stop
+```
+
+重新打开 CodexHost，选择任意本机项目并切换至 **Claude VPS Bridge**，可先用一句只读指令验证连通性：
 
 ```text
 Report the current Windows project path. Do not modify any files.
 ```
 
-返回的路径应与选中的本机项目一致。接下来就可以让 Claude 阅读代码、修改文件或运行测试。文件读写与命令执行的检查步骤见[试用](docs/SETUP.md#5-试用)。
+安装或升级后可随时运行 `node .\plugin\diagnose.mjs` 确认 `plugin-activation` 为 `current` 并查看线路与 VPS 环境自检结果。如需安装界面管理扩展，请参考 [VPS 会话管理](docs/SESSIONS.md#安装界面扩展可选)。
 
-### 4. 使用附件
+## 文档地图
 
-将文件保存到项目后，可以直接告诉 Claude 文件路径，让它查看或处理。
+按使用阶段查阅文档：
 
-也可以直接拖入或粘贴图片，CodexHost 原生支持，只发图片不写文字也可以。细节见[附件支持](docs/ATTACHMENTS.md)。
+| 阶段 | 文档 | 说明 |
+|---|---|---|
+| **部署前** | [VPS 纯净运行环境与隔离建议](docs/VPS_ENVIRONMENT.md) | 插件已实现的隔离机制、VPS 时区/语言/IP 核对清单与合规边界 |
+| **部署前** | [安装与 VPS 登录](docs/SETUP.md) | 环境准备、SSH 配置、VPS 登录 Claude Code、安装与首轮验证 |
+| **日常使用** | [配置说明](docs/CONFIGURATION.md) | 多 SSH 线路容灾（直连 / SOCKS5 / Cloudflared）、可选 MCP（Tavily / Playwright） |
+| **日常使用** | [附件支持](docs/ATTACHMENTS.md) | 拖入/粘贴原生图片、PDF 传输与大小限制 |
+| **日常使用** | [VPS 会话管理](docs/SESSIONS.md) | 可选桌面/Web 扩展安装、会话归档恢复、存储清理、挂件与管理接口 v1 |
+| **维护排障** | [停用、升级、回滚与排障](docs/OPERATIONS.md) | 统一诊断、线路观测、日志清理、安全升级、回滚与停用卸载 |
+| **维护排障** | [常见问题](docs/FAQ.md) | 高频使用疑问与能力边界速查 |
+| **开发参考** | [架构与数据边界](docs/ARCHITECTURE.md) · [扩展接口](docs/EXTENDING.md) | 模块职责、协议流控、写锁协调、数据流向与新增工具规范 |
 
-## 工作原理
-
-本机插件通过 SSH 连接 VPS 上的 Claude Code。Claude 发出工具请求，Windows 在选中的项目中执行，再将结果送回原会话。
-
-![Claude VPS Bridge 架构：Claude Code 在 VPS 运行，通过 SSH 调用 Windows 本机文件与工具](docs/assets/architecture.svg)
-
-项目无需整份同步。源文件和生成结果保存在 Windows，Claude 的登录凭据与原生聊天记录保存在 VPS；Claude 读取的内容、工具结果和传入的附件会发送到 VPS 与模型服务。
-
-更多细节见[架构说明](docs/ARCHITECTURE.md)。
-
-## 配置与使用
-
-| 想做什么 | 查看文档 |
-|---|---|
-| 配置 SSH、登录 Claude、完成安装 | [安装指南](docs/SETUP.md) |
-| 使用项目规则、Skills、权限与可选 MCP | [配置说明](docs/CONFIGURATION.md) |
-| 使用图片和 PDF | [附件支持](docs/ATTACHMENTS.md) |
-| 归档、恢复或删除 VPS 上的会话 | [VPS 会话管理](docs/SESSIONS.md) |
-| 升级、诊断、恢复或停用插件 | [维护说明](docs/OPERATIONS.md) |
-| 了解已知问题和使用细节 | [常见问题](docs/FAQ.md) |
-
-## 常见问题
-
-**切换项目，需要重新配置 VPS 吗？**
-
-不需要。插件根据当前本机项目建立远端映射，首次使用时自动准备对应目录。项目文件仍在本机。
-
-**会读取本机的 `CLAUDE.md` 和 `.claude` 吗？**
-
-会加载适用的项目规则、Skills 和支持的配置。配置项的兼容范围见[配置说明](docs/CONFIGURATION.md)，本机的登录凭据和模型接口设置不会导入 VPS。
-
-**重开后还能继续之前的聊天吗？**
-
-打开原聊天即可恢复对应的远端会话。新建聊天会建立独立会话；fork 创建聊天分支，但仍共用项目文件。
-
-**CodexHost 出了新版本，能直接升级吗？**
-
-可以。插件跟随 CodexHost 最新正式版（最低 0.20.0），不修改宿主文件。宿主自动更新后，重新运行安装脚本，VPS 端会一起升到官方最新版：新版本先通过包版本、插件 API 和适配器加载检查才启用，不通过就保留当前版本。见[维护说明](docs/OPERATIONS.md#升级)。
-
-## 项目结构
+## 仓库结构
 
 ```text
-plugin/        Windows 本机插件，安装到 CodexHost 插件目录
-remote/        VPS 端桥接，安装到远端用户目录
-extension/     可选的 CodexHost 扩展（支持 Desktop 与 Web 的 VPS 会话管理），单独安装
-installer/     配置、安装、升级与停用脚本
-docs/          安装、配置、架构与维护文档
-examples/      配置示例
-scripts/       源码与公开内容检查
+claude-vps-bridge/
+├── install.ps1          # Windows 一键安装 / 升级 / 停用入口（含安装后自检）
+├── plugin/              # Windows 本机 CodexHost 插件（核心桥接、SSH 路由、诊断、管理入口）
+├── remote/              # 部署到 VPS 用户目录的远端桥接与会话管理脚本
+├── extension/           # 可选的 CodexHost 管理扩展（Desktop + Web 页面与悬浮状态挂件）
+├── installer/           # 配置向导、依赖校验、事务部署与升级验证脚本
+├── docs/                # 安装、VPS 隔离建议、配置、会话管理、架构与排障文档
+├── examples/            # 脱敏配置示例（不含任何真实凭据或地址）
+└── scripts/             # 语法检查（check.py）与公开源码安全检查（check-public.py）
 ```
 
-## 参与贡献
+## 参与贡献与许可证
 
-欢迎反馈问题、改进文档或提交代码。提交改动前请阅读[贡献指南](CONTRIBUTING.md)，添加工具可参考[扩展接口](docs/EXTENDING.md)。安全问题见[安全说明](SECURITY.md)。
+- 欢迎提交 Issue、改进文档或发起 PR；提交前请阅读 [贡献指南](CONTRIBUTING.md)，安全漏洞请遵循 [安全说明](SECURITY.md)。
+- 历史版本变更见 [更新记录](CHANGELOG.md)。
+- 本项目采用 [LGPL-3.0-only](LICENSE) 开源许可，随附 [GPL-3.0 全文](LICENSE-GPL-3.0)；第三方组件与图标授权见 [第三方声明](THIRD_PARTY_NOTICES.md)。
 
-## 许可证与致谢
-
-采用 [LGPL-3.0-only](LICENSE)。LGPL 以 GPL 为基础，按其要求随附 [GPL-3.0 全文](LICENSE-GPL-3.0)。第三方组件与图形的授权见[第三方声明](THIRD_PARTY_NOTICES.md)。
-
-感谢 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 提供插件接口与 Claude 适配器。Clawd 图形来自 [LobeHub Icons](https://github.com/lobehub/lobe-icons)，来源与许可见第三方声明。
+感谢 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 提供插件接口与官方 Claude 适配器，Clawd 图形来自 [LobeHub Icons](https://github.com/lobehub/lobe-icons)。

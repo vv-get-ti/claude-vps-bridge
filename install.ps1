@@ -18,5 +18,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency preparation failed; active b
 # Optional MCP configuration is managed separately; upgrades never import credentials.
 & $bridgePython (Join-Path $PSScriptRoot 'installer\deploy-transaction.py')
 if ($LASTEXITCODE -ne 0) { throw 'Bridge transaction failed. Read its journal for rollback or recovery status.' }
+$verifyReport = Join-Path $PSScriptRoot 'installer\verification-upgrade.json'
+if (Test-Path $verifyReport) {
+    try {
+        $verify = Get-Content $verifyReport -Raw | ConvertFrom-Json
+        if ($verify.vpsEnvironment) {
+            $tz = if ($verify.vpsEnvironment.timezone) { $verify.vpsEnvironment.timezone } else { 'unknown' }
+            $offset = if ($verify.vpsEnvironment.utcOffset) { " ($($verify.vpsEnvironment.utcOffset))" } else { '' }
+            $locale = if ($verify.vpsEnvironment.locale) { $verify.vpsEnvironment.locale } else { 'default' }
+            Write-Host "VPS environment self-check: timezone=$tz$offset, locale=$locale"
+            if ($verify.vpsEnvironment.advice) {
+                Write-Warning $verify.vpsEnvironment.advice
+            }
+        }
+    } catch {}
+}
 # Plugins run in the shared background Host; reopening the desktop window keeps the old code.
 Write-Host 'Installed. To activate: finish running tasks, run "codexhost stop" (bin\codexhost.exe under the Host root), then open CodexHost. Check with: node .\plugin\diagnose.mjs (plugin-activation: current).'

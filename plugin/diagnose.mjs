@@ -8,12 +8,28 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {BRIDGE_PROTOCOL} from './bridge-protocol.mjs';
 import {attachmentNotice} from './runtime/input-boundary.mjs';
 import {loadBridgeConfig,shellQuote} from './runtime/bridge-config.mjs';
-import {SshRoutes,routeObservation} from './runtime/ssh-routes.mjs';
+import {SshRoutes,routeObservation,sanitizedSshEnv} from './runtime/ssh-routes.mjs';
 import {activationStatus,readStamp} from './runtime/activation.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const exec=promisify(execFile);
 const version=value=>typeof value==='string'&&/^\d+\.\d+\.\d+(?:[-+.][a-zA-Z0-9.-]+)?$/.test(value)?value:null;
+export function sanitizeVpsEnvironment(raw){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+  const tz=typeof raw.timezone==='string'&&/^[A-Za-z0-9_+./:-]{1,64}$/.test(raw.timezone)?raw.timezone:null;
+  const utcOffset=typeof raw.utcOffset==='string'&&/^[+-]\d{4}$/.test(raw.utcOffset)?raw.utcOffset:null;
+  const locale=typeof raw.locale==='string'&&/^[A-Za-z0-9_.@-]{1,64}$/.test(raw.locale)?raw.locale:null;
+  const warnings=Array.isArray(raw.warnings)?[...new Set(raw.warnings.filter(w=>w==='cn-timezone'||w==='cn-locale'))]:[];
+  if(!tz&&!utcOffset&&!locale&&!warnings.length)return null;
+  return {timezone:tz,utcOffset,locale,warnings};
+}
+export function vpsEnvironmentAdvice(env){
+  if(!env?.warnings?.length)return null;
+  const parts=[];
+  if(env.warnings.includes('cn-timezone'))parts.push('VPS 时区为 '+(env.timezone??'中国大陆时区')+'，建议调整为与 VPS 机房一致的海外时区或 UTC（如 sudo timedatectl set-timezone UTC）');
+  if(env.warnings.includes('cn-locale'))parts.push('VPS 语言环境为 '+(env.locale??'zh_CN')+'，建议使用 en_US.UTF-8 或 C.UTF-8');
+  return parts.join('；')+'。详见 docs/VPS_ENVIRONMENT.md。';
+}
 const exists=file=>fs.stat(file).then(s=>s.isFile(),()=>false);
 async function json(file){const size=(await fs.stat(file)).size;if(size>65536)throw Error('Oversized metadata');return JSON.parse(await fs.readFile(file,'utf8'));}
 const directories=dir=>fs.readdir(dir,{withFileTypes:true}).then(rows=>rows.filter(r=>r.isDirectory()&&!r.isSymbolicLink()).map(r=>r.name),error=>{if(error.code==='ENOENT')return [];throw error;});
@@ -27,7 +43,7 @@ export async function remoteExecutables(config,{execute=exec}={}){
   // python3 can diagnose a stale node-path even when check-health cannot start Node.
   const code=`import pathlib,os,json\np=pathlib.Path(${JSON.stringify(config.remoteRoot)})/'node-path'\nnode=p.read_text().strip() if p.is_file() else ''\nclaude=${JSON.stringify(config.remoteClaudeExecutable)}\nprint(json.dumps({k:bool(v and pathlib.Path(v).is_file() and os.access(v,os.X_OK)) for k,v in {'node':node,'claude':claude}.items()}))`;
   const routes=new SshRoutes(config);
-  const result=await routes.firstAvailable(route=>execute(config.sshExecutable,route.args('python3 -c '+shellQuote(code)),{windowsHide:true,timeout:20000,maxBuffer:16384}),
+  const result=await routes.firstAvailable(route=>execute(config.sshExecutable,route.args('python3 -c '+shellQuote(code)),{env:sanitizedSshEnv(),windowsHide:true,timeout:20000,maxBuffer:16384}),
     error=>error.killed||[255,'ROUTE_HELPER_UNAVAILABLE','ENOENT','EPIPE'].includes(error.code));
   const value=JSON.parse(result.stdout);
   if(typeof value.node!=='boolean'||typeof value.claude!=='boolean')throw Error('Invalid executable probe');
@@ -85,7 +101,7 @@ export async function remoteHealth(config,{spawnProcess=spawn,timeoutMs=20000,on
 }
 function healthOnRoute(config,route,{spawnProcess,timeoutMs}){
   return new Promise((resolve,reject)=>{
-    const env={...process.env};for(const key of Object.keys(env))if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key))delete env[key];
+    const env=sanitizedSshEnv();
     const child=spawnProcess(config.sshExecutable,route.args(shellQuote(config.remoteRoot+'/check-health'),{connectTimeout:10}),{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
     let buffer='',value,settled=false;
     const finish=(error)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
@@ -148,9 +164,16 @@ export async function diagnose({root=here,installedRoot=path.join(os.homedir(),'
       try{const paths=await probeExecutables(config);add('remote-executables',paths.node&&paths.claude?'ok':'unavailable',{nodePathExecutable:paths.node,remoteClaudeExecutable:paths.claude,...(!paths.node||!paths.claude?{next:'远端 node-path 或 remoteClaudeExecutable 已失效。核对实际路径，必要时修改 --remote-node / --remote-claude 对应配置后重新安装插件。'}:{})},true);}
       catch{add('remote-executables','unavailable',{reason:'probe-failed',next:'检查 SSH 与远端 python3；尚未确认 Node/Claude 路径是否有效。'},true);}
     })(),
-    (async()=>{if(!config||local){add('remote-bridge','not-checked',{reason:local?'local-only':'configuration-unavailable'});return;}
-      try{const health=await probeRemote(config,{onRoute:row=>{diagnosticRoute=row;}}),capabilities=Array.isArray(health?.capabilities)?health.capabilities:[];const core=health?.protocol===BRIDGE_PROTOCOL&&['project-context','duplex-control','duplex-tools'].every(c=>capabilities.includes(c));add('remote-bridge',core?'ok':'unavailable',{protocol:Number.isInteger(health?.protocol)?health.protocol:null,bridgeVersion:version(health?.bridgeVersion),adapterVersion:version(health?.dependencyVersion),capabilities:['project-context','duplex-control','duplex-tools','native-fork','local-mcp','account-usage'].filter(c=>capabilities.includes(c)),scope:'fresh health process; no model, task or reverse tunnel'},true);}
-      catch(error){add('remote-bridge','unavailable',{reason:['SSH_START_FAILED','SSH_INPUT_FAILED','REMOTE_HEALTH_TIMEOUT','REMOTE_HEALTH_INVALID'].includes(error.code)?error.code:'remote-health-failed',next:'Check the configured SSH connection and remote bridge installation.'},true);}
+    (async()=>{if(!config||local){add('remote-bridge','not-checked',{reason:local?'local-only':'configuration-unavailable'});add('vps-environment','not-checked',{reason:local?'local-only':'configuration-unavailable'});return;}
+      try{
+        const health=await probeRemote(config,{onRoute:row=>{diagnosticRoute=row;}}),capabilities=Array.isArray(health?.capabilities)?health.capabilities:[];
+        const core=health?.protocol===BRIDGE_PROTOCOL&&['project-context','duplex-control','duplex-tools'].every(c=>capabilities.includes(c));
+        add('remote-bridge',core?'ok':'unavailable',{protocol:Number.isInteger(health?.protocol)?health.protocol:null,bridgeVersion:version(health?.bridgeVersion),adapterVersion:version(health?.dependencyVersion),capabilities:['project-context','duplex-control','duplex-tools','native-fork','local-mcp','account-usage'].filter(c=>capabilities.includes(c)),scope:'fresh health process; no model, task or reverse tunnel'},true);
+        const vpsEnv=sanitizeVpsEnvironment(health?.vpsEnvironment);
+        if(!vpsEnv)add('vps-environment','not-reported',{reason:'older-remote-bridge'});
+        else{const next=vpsEnvironmentAdvice(vpsEnv);add('vps-environment',vpsEnv.warnings.length?'advisory':'ok',{...vpsEnv,...(next?{next}:{})});}
+      }
+      catch(error){add('remote-bridge','unavailable',{reason:['SSH_START_FAILED','SSH_INPUT_FAILED','REMOTE_HEALTH_TIMEOUT','REMOTE_HEALTH_INVALID'].includes(error.code)?error.code:'remote-health-failed',next:'Check the configured SSH connection and remote bridge installation.'},true);add('vps-environment','not-checked',{reason:'remote-health-failed'});}
     })()
   ]);
   if(config){
@@ -181,5 +204,5 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   const args=process.argv.slice(2);
   if(args.some(a=>!['--local','--json','--help'].includes(a))){console.error('Usage: node diagnose.mjs [--local] [--json]');process.exitCode=2;}
   else if(args.includes('--help'))console.log('node diagnose.mjs [--local] [--json]\nRead-only checks, no model turns. --local performs no network requests. Set CLAUDE_VPS_CONFIG for a specific private config.');
-  else {const report=await diagnose({local:args.includes('--local')});console.log(args.includes('--json')?JSON.stringify(report,null,2):report.checks.map(c=>c.stage+': '+c.status+(c.reason?' ('+c.reason+')':'')+ (c.route?' '+c.route+' ('+c.state+'), VPS '+c.ingress.kind+(c.ingress.process?' / '+c.ingress.process:'')+', '+c.consistency+(c.lastSwitchReason?', 上次切换: '+c.lastSwitchReason+(c.lastSwitchDetail?' / '+c.lastSwitchDetail:'')+(c.lastSwitchAt?' @ '+c.lastSwitchAt:''):''):'')+(c.path?'\n  '+c.path+' '+(c.version??'版本未知'):'')+(c.sessions?'\n  '+JSON.stringify(c.sessions):'')+(c.next?'\n  '+c.next:'')).join('\n'));process.exitCode=report.overall==='ok'?0:1;}
+  else {const report=await diagnose({local:args.includes('--local')});console.log(args.includes('--json')?JSON.stringify(report,null,2):report.checks.map(c=>c.stage+': '+c.status+(c.reason?' ('+c.reason+')':'')+ (c.route?' '+c.route+' ('+c.state+'), VPS '+c.ingress.kind+(c.ingress.process?' / '+c.ingress.process:'')+', '+c.consistency+(c.lastSwitchReason?', 上次切换: '+c.lastSwitchReason+(c.lastSwitchDetail?' / '+c.lastSwitchDetail:'')+(c.lastSwitchAt?' @ '+c.lastSwitchAt:''):''):'')+(c.stage==='vps-environment'&&(c.timezone||c.utcOffset||c.locale)?' tz='+(c.timezone??'unknown')+(c.utcOffset?' ('+c.utcOffset+')':'')+', locale='+(c.locale??'default'):'')+(c.path?'\n  '+c.path+' '+(c.version??'版本未知'):'')+(c.sessions?'\n  '+JSON.stringify(c.sessions):'')+(c.next?'\n  '+c.next:'')).join('\n'));process.exitCode=report.overall==='ok'?0:1;}
 }

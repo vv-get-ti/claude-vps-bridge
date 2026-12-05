@@ -37,7 +37,7 @@ ssh my-linux-host 'command -v python3 node npm claude'
 
 ## 3. 在 VPS 登录 Claude Code
 
-先打开交互式远端终端：
+建议先对照 [VPS 纯净运行环境与隔离建议](VPS_ENVIRONMENT.md) 核对 VPS 时区与系统语言环境，再打开交互式远端终端：
 
 ```powershell
 ssh -t my-linux-host
@@ -69,7 +69,7 @@ pwsh -NoProfile -File .\install.ps1
 
 `codexhost` 在 PATH 且能定位安装结构时可省略 `--host-root`；定位失败请明确指定含 `app` 和 `runtime` 的安装目录。可用 `(Get-Command codexhost).Source` 查看入口位置。
 
-安装准备依赖并更新两端插件代码与启用条目，保留会话和用户数据，不修改宿主文件。命令以当前 Windows 用户权限运行。旧版插件曾给宿主打补丁的用户，请重装或升级 CodexHost 清除旧补丁，详见[停用与升级](OPERATIONS.md)。
+安装准备依赖并更新两端插件代码与启用条目，保留会话和用户数据，不修改宿主文件。安装校验结束时会自动执行一次只读的 VPS 时区/语言环境自检（不修改 VPS 设置，有异常仅作非阻断提醒，详见 [VPS_ENVIRONMENT.md](VPS_ENVIRONMENT.md)）。命令以当前 Windows 用户权限运行。旧版插件曾给宿主打补丁的用户，请重装或升级 CodexHost 清除旧补丁，详见[停用与升级](OPERATIONS.md)。
 
 目前安装脚本只支持默认位置（`%USERPROFILE%\.codexhost`）。`CODEXHOST_DATA_DIR` 或 `CODEXHOST_PLUGIN_DIRECTORY` 指向其他目录时会停止，不猜测目标位置；CodexHost 给子进程设置的默认值不受影响。
 

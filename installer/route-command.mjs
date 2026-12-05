@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {SshRoutes} from '../plugin/runtime/ssh-routes.mjs';
+import {SshRoutes,sanitizedSshEnv} from '../plugin/runtime/ssh-routes.mjs';
 import {validateTransportOptions} from '../plugin/runtime/bridge-config.mjs';
 
 // A route may fail after SSH authentication. For installation commands, wait
@@ -12,7 +12,7 @@ export async function runRouteCommand(config,command,input,{timeoutMs=120000,han
   const guarded=routes.length>1;
   const entry=guarded?'printf "BRIDGE_READY\\n" && IFS= read -r bridge_run && [ "$bridge_run" = RUN ] && exec '+command:command;
   return routes.firstAvailable(route=>new Promise((resolve,reject)=>{
-    const child=spawnProcess(config.sshExecutable,route.args(entry),{windowsHide:true,stdio:['pipe','pipe','pipe']});
+    const child=spawnProcess(config.sshExecutable,route.args(entry),{env:sanitizedSshEnv(),windowsHide:true,stdio:['pipe','pipe','pipe']});
     let released=!guarded,settled=false,out=[],err='',prefix='';
     function finish(error){
       if(settled)return;settled=true;clearTimeout(timer);
