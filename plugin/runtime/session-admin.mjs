@@ -2,9 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {replaceFile} from './atomic-file.mjs';
 import {shellQuote} from './bridge-config.mjs';
 import {SshRoutes} from './ssh-routes.mjs';
+const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const threadId=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\x00-\x1f]/.test(value);
@@ -97,8 +99,8 @@ function onRoute(config,route,command,request,{spawnProcess,timeoutMs,mutating})
   });
 }
 
-export async function remoteAdminRequest(config,command,request,{spawnProcess=spawn,timeoutMs=120000,mutating=false}={}){
-  const routes=new SshRoutes(config);
+export async function remoteAdminRequest(config,command,request,{spawnProcess=spawn,timeoutMs=120000,mutating=false,stateDir}={}){
+  const routes=new SshRoutes(config,spawnProcess===spawn?{stateDir:stateDir??defaultStateDir}:{});
   return routes.firstAvailable(route=>onRoute(config,route,command,request,{spawnProcess,timeoutMs,mutating}),
     error=>['SSH_UNAVAILABLE','ROUTE_HELPER_UNAVAILABLE'].includes(error.code));
 }

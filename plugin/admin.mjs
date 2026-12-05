@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadBridgeConfig} from './runtime/bridge-config.mjs';
 import {listBindings,remoteSessionRequest} from './runtime/session-admin.mjs';
-import {bridgeStatus,currentRelay,probeBridge} from './runtime/bridge-status.mjs';
+import {bridgeStatus,currentRelay,probeBridge,selectPreferredRoute} from './runtime/bridge-status.mjs';
 import {storageRequest} from './runtime/storage-admin.mjs';
 import {remoteClaudeRequest} from './runtime/claude-installation.mjs';
 
@@ -21,7 +21,7 @@ const types={integer:Number.isInteger,string:v=>typeof v==='string',object,
   revision:v=>typeof v==='string'&&v.length>0&&v.length<=256,
   version:v=>typeof v==='string'&&v.trim().length>0&&v.length<=128,
   project:v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v),
-  scope:v=>['active','archived'].includes(v),boolean:v=>typeof v==='boolean'};
+  scope:v=>['active','archived','all'].includes(v),boolean:v=>typeof v==='boolean'};
 function check(value,fields,at){
   const allowedFields=Object.keys(fields).map(key=>key.replace(/\?$/,''));
   if(!object(value))return {at,allowedFields};
@@ -64,7 +64,11 @@ export async function admin(request,{directory=root,installedRoot=path.join(os.h
   }
   let config;
   try{config=getConfig(configArgs);}catch{return configurationUnavailable();}
-  if(method==='bridge.probe')return ok(await probeBridge(config));
+  if(method==='bridge.probe')return ok(await probeBridge(config,{stateDir:state}));
+  if(method==='bridge.route.select'){
+    try{return ok(await selectPreferredRoute(config,state,params.route));}
+    catch(error){return fail(error.code||'INVALID_ARGUMENT',error.message);}
+  }
   if(method==='claude.status'||method==='claude.update')return claude(config,method==='claude.status'?'check':'update',params.confirmedVersion!==undefined?{confirmedVersion:params.confirmedVersion}:undefined);
   if(method==='relays.list'){
     const reply=await remote(config,method,params);

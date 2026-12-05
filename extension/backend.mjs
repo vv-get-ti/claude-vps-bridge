@@ -12,7 +12,7 @@ import {randomUUID} from 'node:crypto';
 const API_VERSION=1;
 // The bridge validates every request itself; this list only bounds what the UI may ask for.
 const METHODS=new Set(['info','sessions.list','sessions.archive','sessions.restore','sessions.delete',
-  'bridge.status','bridge.probe','storage.plan','storage.clean','relays.list','claude.status','claude.update']);
+  'bridge.status','bridge.probe','bridge.route.select','storage.plan','storage.clean','relays.list','claude.status','claude.update']);
 // Writes run one at a time and are never killed by a timeout.
 const MUTATING=new Set(['sessions.archive','sessions.restore','sessions.delete','storage.clean','claude.update']);
 const CACHEABLE=new Set(['info','sessions.list','claude.status','storage.plan','relays.list']);
@@ -114,11 +114,13 @@ export async function activate(ctx){
       return {found:false,directory:found.directory,configured:found.configured};
     }
     const stateDir=path.join(found.directory,'runtime','state');
-    const [manifest,stampDoc,loaded,row]=await Promise.all([
+    const [manifest,stampDoc,loaded,row,prefDoc,cfgDoc]=await Promise.all([
       readJsonCached(path.join(found.directory,'manifest.json')),
       readJsonCached(path.join(found.directory,'install-stamp.json')),
       readJsonCached(path.join(stateDir,'loaded-install.json')),
       readJsonCached(path.join(stateDir,'ssh-route.json')),
+      readJsonCached(path.join(stateDir,'preferred-route.json')),
+      readJsonCached(path.join(found.directory,'bridge-config.json')),
     ]);
     const installed=validStamp(stampDoc);
     const hostAlive=Boolean(loaded&&isPidAlive(loaded.pid));
@@ -150,9 +152,25 @@ export async function activate(ctx){
       else if(activationState==='current')connState='ready';
     }
 
+    // Only expose safe route labels & types (never hostnames/IPs/ports).
+    const configuredRoutes=Array.isArray(cfgDoc?.sshRoutes)&&cfgDoc.sshRoutes.length
+      ?cfgDoc.sshRoutes.filter(r=>typeof r?.name==='string').map(r=>({name:r.name,kind:r.proxy?.type||'direct'}))
+      :[{name:'default',kind:'direct'}];
+    const preferredRoute=(typeof prefDoc?.route==='string'&&configuredRoutes.some(r=>r.name===prefDoc.route))
+      ?prefDoc.route:configuredRoutes[0].name;
+    const probeMap=new Map((lastProbe?.routes||[]).map(r=>[r.name,r]));
+    const routes=configuredRoutes.map(r=>{
+      const p=probeMap.get(r.name);
+      return {
+        name:r.name,kind:r.kind,preferred:r.name===preferredRoute,
+        reachable:p?p.reachable:null,connectMs:p?.connectMs??null,rttMs:p?.rttMs??null,
+        ingress:p?.ingress??null,fastest:Boolean(p?.fastest),reason:p?.reason??null,
+      };
+    });
+
     const ingressKind=row?.ingress?.kind??lastProbe?.route?.ingress??'unknown';
-    const routeName=(fresh?row?.route:null)??(probeFresh?lastProbe?.route?.name:null)??row?.route??null;
-    const routeKind=(fresh?row?.routeType:null)??(probeFresh?lastProbe?.route?.kind:null)??row?.routeType??null;
+    const routeName=(fresh?row?.route:null)??(probeFresh?lastProbe?.route?.name:null)??preferredRoute??row?.route??null;
+    const routeKind=(fresh?row?.routeType:null)??(probeFresh?lastProbe?.route?.kind:null)??configuredRoutes.find(r=>r.name===routeName)?.kind??row?.routeType??null;
 
     return {
       found:true,
@@ -165,6 +183,7 @@ export async function activate(ctx){
         since:fresh?(row?.since||row?.observedAt||null):null,
         observedAt:row?.observedAt??null,
         rttMs:probeFresh&&lastProbe?.reachable?lastProbe.rttMs:null,
+        connectMs:probeFresh&&lastProbe?.reachable?lastProbe.connectMs:null,
       },
       route:{
         name:routeName,
@@ -176,6 +195,8 @@ export async function activate(ctx){
           reason:row.lastSwitchDetail??row.lastSwitchReason,at:row.lastSwitchAt,
         }:null,
       },
+      preferredRoute,
+      routes,
       probe:lastProbe,
     };
   }
@@ -189,6 +210,16 @@ export async function activate(ctx){
     if(MUTATING.has(method)){responseCache.clear();return;}
     if(method==='bridge.probe'&&response?.ok&&response.result){
       lastProbe=response.result;
+      return;
+    }
+    if(method==='bridge.route.select'&&response?.ok&&response.result){
+      fileCache.clear();
+      if(lastProbe&&Array.isArray(lastProbe.routes)){
+        const pref=response.result.preferredRoute;
+        lastProbe={...lastProbe,preferredRoute:pref,routes:lastProbe.routes.map(r=>({...r,preferred:r.name===pref}))};
+        const chosen=lastProbe.routes.find(r=>r.name===pref&&r.reachable);
+        if(chosen)lastProbe={...lastProbe,rttMs:chosen.rttMs,connectMs:chosen.connectMs,route:{name:chosen.name,kind:chosen.kind,ingress:chosen.ingress}};
+      }
       return;
     }
     if(!CACHEABLE.has(method)||!response?.ok)return;

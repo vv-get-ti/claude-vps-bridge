@@ -2,11 +2,12 @@ import net from 'node:net';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import {statSync,realpathSync} from 'node:fs';
+import {statSync,realpathSync,readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {replaceFile} from './atomic-file.mjs';
 
 const helper=fileURLToPath(new URL('socks-connect.mjs',import.meta.url));
+const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 const label=/^[\p{L}][\p{L}\p{N}_-]{0,47}$/u;
 const reasons=new Set(['connection-failed','handshake-timeout','read-stalled','route-helper-unavailable']);
 // SSH/cloudflared stderr is reduced to a fixed category; the text itself (which
@@ -78,8 +79,33 @@ function findCloudflared(explicit){
   }
   throw Object.assign(Error('cloudflared executable unavailable'),{code:'ROUTE_HELPER_UNAVAILABLE'});
 }
+export function readPreferredRouteSync(stateDir=defaultStateDir){
+  try{
+    const file=path.join(stateDir,'preferred-route.json');
+    const st=statSync(file);
+    if(!st.isFile()||st.size>4096)return null;
+    const value=JSON.parse(readFileSync(file,'utf8'));
+    return typeof value?.route==='string'&&label.test(value.route)?value.route:null;
+  }catch{return null;}
+}
+export async function savePreferredRoute(stateDir,routeName){
+  const file=path.join(stateDir,'preferred-route.json');
+  await fs.mkdir(stateDir,{recursive:true});
+  if(!routeName){await fs.rm(file,{force:true}).catch(()=>{});return null;}
+  if(typeof routeName!=='string'||!label.test(routeName))throw Error('Invalid route name');
+  const temp=file+'.'+randomUUID()+'.tmp';
+  await fs.writeFile(temp,JSON.stringify({route:routeName,updatedAt:new Date().toISOString()}),{mode:0o600});
+  await replaceFile(temp,file);
+  return routeName;
+}
 export class SshRoutes{
-  constructor(config,{locateCloudflared=findCloudflared}={}){this.config=config;this.routes=validateRoutes(config.sshRoutes);this.locateCloudflared=locateCloudflared;this.index=0;this.lastSwitchReason=null;this.lastSwitchDetail=null;this.lastSwitchAt=null;}
+  constructor(config,{locateCloudflared=findCloudflared,stateDir=null,preferredRoute=null}={}){
+    this.config=config;this.routes=validateRoutes(config.sshRoutes);this.locateCloudflared=locateCloudflared;
+    const pref=preferredRoute??(stateDir?readPreferredRouteSync(stateDir):null);
+    const prefIdx=pref?this.routes.findIndex(r=>r.name===pref):-1;
+    this.index=prefIdx>=0?prefIdx:0;
+    this.lastSwitchReason=null;this.lastSwitchDetail=null;this.lastSwitchAt=null;
+  }
   get current(){return this.routes[this.index];}
   get length(){return this.routes.length;}
   advance(reason,detail=null){

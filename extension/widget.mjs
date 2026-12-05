@@ -156,8 +156,8 @@ export async function mount(root,api){
 
   function pillSize(){
     const rect=pillEl?.getBoundingClientRect?.();
-    if(rect&&rect.width>0&&rect.height>0)return {w:rect.width,h:rect.height};
-    return mini?{w:22,h:22}:{w:78,h:22};
+    if(rect&&rect.width>0&&rect.height>0)return {w:Math.ceil(rect.width),h:Math.ceil(rect.height)};
+    return mini?{w:22,h:22}:{w:104,h:22};
   }
 
   function applyPos(){
@@ -242,6 +242,7 @@ export async function mount(root,api){
 
     wrap.replaceChildren(...nodes);
     applyPos();
+    if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>applyPos());
   }
 
   async function hideWidget(){

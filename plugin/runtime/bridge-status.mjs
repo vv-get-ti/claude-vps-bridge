@@ -3,7 +3,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {activationStatus,processAlive,readStamp} from './activation.mjs';
 import {shellQuote} from './bridge-config.mjs';
-import {SshRoutes,relayIdentity,routeFailureReason,routeObservation,validTime} from './ssh-routes.mjs';
+import {SshRoutes,readPreferredRouteSync,savePreferredRoute,relayIdentity,routeFailureReason,routeObservation,validTime} from './ssh-routes.mjs';
 
 const maxAgeMs=90000;
 const versionPattern=/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
@@ -62,51 +62,91 @@ function probeEnv(){
   return env;
 }
 
-function probeOnRoute(config,route,{spawnProcess,timeoutMs}){
-  return new Promise((resolve,reject)=>{
+function probeSingleRoute(config,routeName,{spawnProcess,timeoutMs}){
+  return new Promise(resolve=>{
+    const single=new SshRoutes(config,{preferredRoute:routeName});
+    const current=single.current;
+    const kind=current.proxy?.type??'direct';
     const started=performance.now();
-    const command='python3 -B '+shellQuote(config.remoteRoot+'/ssh_ingress.py');
-    const child=spawnProcess(config.sshExecutable,route.args(command,{connectTimeout:8}),{env:probeEnv(),windowsHide:true,stdio:['ignore','pipe','pipe']});
-    let out='',err='',settled=false;
-    const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
-    const timer=setTimeout(()=>{try{child.kill();}catch{}done(Object.assign(new Error('SSH probe timed out'),{code:'ETIMEDOUT'}));},timeoutMs);
-    child.stdout.on('data',d=>{if(out.length<16384)out+=d.toString('utf8');});
-    child.stderr.on('data',d=>{if(err.length<8192)err+=d.toString('utf8');});
-    child.once('error',error=>done(error));
-    child.once('close',code=>{
-      const rttMs=Math.max(1,Math.round(performance.now()-started));
-      if(code!==0)return done(Object.assign(new Error(err.trim()||('SSH exited '+code)),{code:'SSH_UNAVAILABLE',stderr:err,rttMs}));
-      try{
-        const line=out.trim().split('\n').pop();
-        const ingress=JSON.parse(line);
-        if(!ingress||typeof ingress!=='object')throw new Error('Invalid ingress payload');
-        done(null,{
-          reachable:true,
-          rttMs,
-          route:{name:route.current.name,kind:route.current.proxy?.type??'direct',ingress:typeof ingress.kind==='string'?ingress.kind:'unknown'},
-          checkedAt:new Date().toISOString(),
-        });
-      }catch(parseErr){
-        done(Object.assign(new Error('Invalid VPS probe response'),{code:'SSH_UNAVAILABLE',cause:parseErr,rttMs}));
+    // Prints ingress JSON as soon as SSH channel opens, then echoes PONG for
+    // one stdin line so we measure BOTH cold SSH handshake (connectMs) and true
+    // warm single round-trip latency (rttMs) over the live channel.
+    const py="import sys,json;sys.path.insert(0,"+JSON.stringify(config.remoteRoot)+");import ssh_ingress;print(json.dumps(ssh_ingress.observe()),flush=True);sys.stdin.readline();print('PONG',flush=True)";
+    const command='python3 -B -c '+shellQuote(py);
+    let child;
+    try{
+      child=spawnProcess(config.sshExecutable,single.args(command,{connectTimeout:8}),{env:probeEnv(),windowsHide:true,stdio:['pipe','pipe','pipe']});
+    }catch(error){
+      return resolve({name:current.name,kind,reachable:false,connectMs:Math.max(1,Math.round(performance.now()-started)),rttMs:null,ingress:'unknown',reason:routeFailureReason(error)});
+    }
+    let out='',err='',settled=false,pingSentAt=0,connectMs=null,ingressKind='unknown';
+    const finish=result=>{if(settled)return;settled=true;clearTimeout(timer);try{child.kill();}catch{}resolve(result);};
+    const timer=setTimeout(()=>finish({name:current.name,kind,reachable:false,connectMs:Math.max(1,Math.round(performance.now()-started)),rttMs:null,ingress:'unknown',reason:'connection-timeout'}),timeoutMs);
+    child.stdout.on('data',chunk=>{
+      if(settled)return;
+      out+=chunk.toString('utf8');
+      const lines=out.split('\n');out=lines.pop();
+      for(const raw of lines){
+        const line=raw.trim();
+        if(!line)continue;
+        if(!pingSentAt){
+          try{
+            const parsed=JSON.parse(line);
+            if(parsed&&typeof parsed==='object'){
+              ingressKind=typeof parsed.kind==='string'?parsed.kind:'unknown';
+              connectMs=Math.max(1,Math.round(performance.now()-started));
+              pingSentAt=performance.now();
+              child.stdin.write('PING\n');
+              child.stdin.end();
+            }
+          }catch{}
+        }else if(line==='PONG'){
+          const rttMs=Math.max(1,Math.round(performance.now()-pingSentAt));
+          return finish({name:current.name,kind,reachable:true,connectMs,rttMs,ingress:ingressKind});
+        }
       }
+    });
+    child.stderr.on('data',d=>{if(err.length<8192)err+=d.toString('utf8');});
+    child.stdin.on('error',()=>{});
+    child.once('error',error=>finish({name:current.name,kind,reachable:false,connectMs:Math.max(1,Math.round(performance.now()-started)),rttMs:null,ingress:'unknown',reason:routeFailureReason(error)}));
+    child.once('close',code=>{
+      if(settled)return;
+      if(code===0&&connectMs!==null){
+        return finish({name:current.name,kind,reachable:true,connectMs,rttMs:pingSentAt?Math.max(1,Math.round(performance.now()-pingSentAt)):connectMs,ingress:ingressKind});
+      }
+      const reason=routeFailureReason(Object.assign(new Error(err.trim()||('SSH exited '+code)),{stderr:err}));
+      finish({name:current.name,kind,reachable:false,connectMs:Math.max(1,Math.round(performance.now()-started)),rttMs:null,ingress:'unknown',reason});
     });
   });
 }
 
-export async function probeBridge(config,{spawnProcess=spawn,timeoutMs=18000}={}){
-  const started=performance.now();
+export async function probeBridge(config,{stateDir=null,spawnProcess=spawn,timeoutMs=14000}={}){
+  const routes=new SshRoutes(config,stateDir?{stateDir}:{});
+  const preferred=routes.current.name;
+  const all=await Promise.all(routes.routes.map(r=>probeSingleRoute(config,r.name,{spawnProcess,timeoutMs})));
+  const reachableList=all.filter(r=>r.reachable);
+  const fastest=reachableList.length?reachableList.reduce((a,b)=>((a.rttMs??a.connectMs)<=(b.rttMs??b.connectMs)?a:b)):null;
+  const decorated=all.map(r=>({...r,preferred:r.name===preferred,fastest:Boolean(fastest&&r.name===fastest.name)}));
+  const active=decorated.find(r=>r.preferred&&r.reachable)||fastest||decorated[0];
+  return {
+    reachable:Boolean(reachableList.length),
+    rttMs:active?.reachable?active.rttMs:null,
+    connectMs:active?.connectMs??null,
+    route:{name:active?.name??null,kind:active?.kind??null,ingress:active?.ingress??'unknown'},
+    preferredRoute:preferred,
+    routes:decorated,
+    reason:active?.reachable?null:(active?.reason??'connection-failed'),
+    checkedAt:new Date().toISOString(),
+  };
+}
+
+export async function selectPreferredRoute(config,stateDir,routeName){
   const routes=new SshRoutes(config);
-  try{
-    return await routes.firstAvailable(route=>probeOnRoute(config,route,{spawnProcess,timeoutMs}),()=>true);
-  }catch(error){
-    const rttMs=Math.max(1,Math.round(performance.now()-started));
-    const reason=routeFailureReason(error);
-    return {
-      reachable:false,
-      rttMs,
-      route:{name:routes.current?.name??null,kind:routes.current?.type??null,ingress:'unknown'},
-      reason,
-      checkedAt:new Date().toISOString(),
-    };
+  const valid=routes.routes.map(r=>({name:r.name,kind:r.proxy?.type??'direct'}));
+  if(routeName&&!valid.some(r=>r.name===routeName)){
+    throw Object.assign(new Error('未知的线路名称：'+routeName),{code:'INVALID_ARGUMENT'});
   }
+  const saved=await savePreferredRoute(stateDir,routeName||null);
+  const effective=saved||routes.routes[0].name;
+  return {preferredRoute:effective,routes:valid.map(r=>({...r,preferred:r.name===effective}))};
 }

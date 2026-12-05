@@ -25,11 +25,12 @@
 - 只读工具预取与直连 Hook：允许执行的 `read` / `list` / `search` / `info` / `batch` 在 `PreToolUse` 权限预检同一次往返内预取结果（受写操作代际隔离与单次消费保护，配置 `PostToolUse` / `PostToolUseFailure` 钩子时自动跳过），实际工具执行命中本地缓冲零网络往返；`workspace-guard.py` 直接走 Unix 域套接字发预检，省去嵌套启动 Python 子进程。
 - 本机热点缓存与长连接预热：`projectEnvironment` 改为并发扫描并基于文件/目录校验缓存（热命中约 2 ms，规则增删改立即失效）；缓存 `Export-CodexHostBridgeContext.ps1` 与 30 秒只读健康检查；通过 CodexHost 0.35.1 官方 `warmup` 钩子静默预热 SSH 长连接并缓存 5 分钟健康检查。
 
-**可选扩展（0.4.0）**
+**可选扩展（0.5.0）**
 
-- 扩展升级至 `0.4.0`（`manifestVersion: 2`）：采用 **青瓷云桥（Porcelain Teal × Terracotta）** 界面风格与 **暖象牙 Clawd 云桥** 全新图标，全面适配明/暗色主题；移除独占槽位 `sidebar.thread-badge`，彻底消除与「侧栏委派树」的冲突。
-- **零子进程实时状态与一键测速**：`backend.mjs` 新增进程内直读 `status`（`< 1 ms`，0 子进程开销，后台空闲 CPU 趋近 `0%`）与 SWR 内存缓存（再次打开管理页秒开）；新增 `bridge.probe` 真实 SSH 连通探测，在管理页顶部和悬浮挂件内一键实测当前线路与端到端延迟（ms），清晰区分已连接 / 待机就绪 / 重连中 / 不可用。
-- **超紧凑可拖动状态挂件**：22px 胶囊或一键缩为 22×22px 极简圆点，全屏任意贴边拖动记忆位置、弹窗按象限自动翻转，可在设置中随时开关。
+- 扩展升级至 `0.5.0`（`manifestVersion: 2`）：采用 **青瓷云桥（Porcelain Teal × Terracotta）** 界面风格与 **暖象牙 Clawd 云桥** 全新图标，全面适配明/暗色主题；移除独占槽位 `sidebar.thread-badge`（与「侧栏委派树」零冲突）与重复标题栏。
+- **全线路并发测速与一键切换首选线路**：`bridge.probe` 并发探测全部已配置 SSH 线路，同时测出**冷握手耗时**与**连接后真实对话往返延迟（ms）**并标出最快线路；管理页 Hero 面板支持一键点击任意线路设为首选（`bridge.route.select`，掉线仍自动容灾切换）。
+- **零子进程状态直读、单次会话拉取与真实标题清洗**：`backend.mjs` 进程内直读状态（`< 1 ms`，0 子进程开销）并缓存会话/状态实现管理页秒开；`sessions.list` 支持 `scope: "all"` 单次 SSH 同时拉回活动与归档会话；`session_inventory.py` 自动剥离桥接系统上下文前缀，直接显示用户真实首条消息标题。
+- **超紧凑可拖动状态挂件**：高 22px 胶囊或一键缩为 22×22px 极简圆点，全屏贴边拖动不裁切、弹窗按象限自动翻转，支持在设置中开关。
 - 修复 Windows 下 CodexHost 隔离后端进程裁剪 `ProgramData` 导致 `ssh.exe` 无法连接 VPS 会话管理入口的问题（`extension/backend.mjs` 与 `plugin/runtime/session-admin.mjs` 均补齐 Windows 核心系统环境变量）。
 - 管理页面同时支持 CodexHost Desktop 设置页与 Web 插件工作区，并在 Web 与独立桌面壳提供原生右侧栏 **VPS 会话** 标签页入口。
 

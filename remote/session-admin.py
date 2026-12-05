@@ -126,7 +126,7 @@ def list_sessions(params):
             meta, project, claim, rooted, snapshots = owned(locations[0], session_id)
             row = make_session(session_id, meta, project, claim, rooted, snapshots, observed, uncertain)
             active += row['bytes']
-            if row['scope'] == params['scope'] and (not params.get('project') or project.get('projectId') == params['project']):
+            if params['scope'] in ('all', row['scope']) and (not params.get('project') or project.get('projectId') == params['project']):
                 sessions.append(row)
         except (SessionError, OSError) as error:
             warnings.append(warning(error.code if isinstance(error, SessionError) else 'OWNERSHIP_UNCERTAIN', session_id))
@@ -146,7 +146,7 @@ def list_sessions(params):
                    'state': activity(session_id, rooted.values(), observed)}
             if journal['phase'] != 'archived':
                 warnings.append(warning('ARCHIVE_INCOMPLETE', session_id, phase=journal['phase']))
-            if row['scope'] == params['scope'] and (not params.get('project') or row['project'].get('projectId') == params['project']):
+            if params['scope'] in ('all', row['scope']) and (not params.get('project') or row['project'].get('projectId') == params['project']):
                 sessions.append(row)
         except (SessionError, OSError) as error:
             warnings.append(warning(error.code if isinstance(error, SessionError) else 'OWNERSHIP_UNCERTAIN', session_id))

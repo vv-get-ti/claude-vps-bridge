@@ -12,6 +12,7 @@
     "sessions.delete": {"items":"items"},
     "bridge.status": {},
     "bridge.probe": {},
+    "bridge.route.select": {"route":"string"},
     "storage.plan": {},
     "storage.clean": {"items":"storageItems"},
     "relays.list": {},

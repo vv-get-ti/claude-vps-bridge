@@ -12,10 +12,14 @@ const REASONS={
 const TEXT={
   'zh-CN':{
     title:'VPS 会话',description:'管理 VPS 上 Claude Code 的会话与存储。归档可恢复，永久删除仅在归档提供；运行中或无法确认已停止的会话不会被处理。',
-    active:'会话',archived:'归档',storage:'存储清理',refresh:'刷新列表',refreshing:'刷新中…',probe:'立即测速',probing:'测速中…',
+    active:'会话',archived:'归档',storage:'存储清理',refresh:'刷新列表',refreshing:'刷新中…',probe:'全线路测速',probing:'测速中…',
     loading:'正在读取 VPS…',working:'正在处理…',
-    metricLatency:'实测延迟',metricSessions:'活动会话',metricClaude:'Claude Code',
-    readyLatency:'待机就绪',probePrompt:'点击「立即测速」验证 VPS 实时连通与延迟',
+    metricLatency:'对话往返延迟',metricSessions:'活动会话',metricClaude:'Claude Code',
+    readyLatency:'待机就绪',probePrompt:'点击「全线路测速」实时比较各线路延迟并切换',
+    routesLabel:'首选线路（点击切换）',routeKinds:{direct:'直连',socks5:'代理',cloudflared:'隧道'},
+    routeCurrent:'首选',routeFastest:'最快',routeDown:'不通',
+    routeSwitched:n=>'已将「'+n+'」设为首选线路，后续连接与操作优先使用（断线仍自动容灾切换）。',
+    handshakeSub:(c,r)=>'冷握手 '+(c>=1000?(c/1000).toFixed(1)+' s':c+' ms')+' · 实测往返 '+r+' ms',
     allProjects:'全部项目',unmapped:'未对应 Windows 项目',search:'搜索标题、项目或 ID',anyAge:'任意时间',olderThan:n=>'超过 '+n+' 天未活动',
     selectAll:'全选当前筛选结果',empty:'没有符合条件的会话。',noTitle:'（无标题）',
     storageLine:(a,b,c)=>'活动 '+a+' · 归档 '+b+' · 缓存 '+c,
@@ -58,10 +62,14 @@ const TEXT={
   },
   en:{
     title:'VPS Sessions',description:'Manage Claude Code sessions and storage on the VPS. Archived sessions can be restored; permanent deletion is only in the archive. Running or unconfirmed sessions are never touched.',
-    active:'Sessions',archived:'Archive',storage:'Storage',refresh:'Refresh',refreshing:'Refreshing…',probe:'Test link',probing:'Testing…',
+    active:'Sessions',archived:'Archive',storage:'Storage',refresh:'Refresh',refreshing:'Refreshing…',probe:'Test routes',probing:'Testing…',
     loading:'Reading the VPS…',working:'Working…',
-    metricLatency:'Live latency',metricSessions:'Active sessions',metricClaude:'Claude Code',
-    readyLatency:'Standby',probePrompt:'Click "Test link" to verify live SSH reachability & RTT',
+    metricLatency:'Warm RTT',metricSessions:'Active sessions',metricClaude:'Claude Code',
+    readyLatency:'Standby',probePrompt:'Click "Test routes" to benchmark all SSH routes & switch',
+    routesLabel:'Preferred route (click to switch)',routeKinds:{direct:'Direct',socks5:'Proxy',cloudflared:'Tunnel'},
+    routeCurrent:'Preferred',routeFastest:'Fastest',routeDown:'Down',
+    routeSwitched:n=>'Preferred route set to "'+n+'" (automatic failover stays enabled).',
+    handshakeSub:(c,r)=>'Handshake '+(c>=1000?(c/1000).toFixed(1)+' s':c+' ms')+' · Warm RTT '+r+' ms',
     allProjects:'All projects',unmapped:'No Windows project',search:'Search title, project or ID',anyAge:'Any time',olderThan:n=>'Inactive for over '+n+' days',
     selectAll:'Select all filtered',empty:'No sessions match.',noTitle:'(untitled)',
     storageLine:(a,b,c)=>'Active '+a+' · Archive '+b+' · Cache '+c,
@@ -148,6 +156,20 @@ function bytes(n){
   while(v>=1024&&i<units.length-1){v/=1024;i++;}
   return (i?v.toFixed(v<10?1:0):String(v))+' '+units[i];
 }
+function cleanTitle(raw){
+  if(typeof raw!=='string')return '';
+  let text=raw.trim();
+  if(text.startsWith('# Files mentioned by the user:')&&text.includes('## My request:')){
+    text=text.split('## My request:').slice(1).join('## My request:').trim();
+  }
+  const prefixes=['Current workspace permission mode:','Current Windows configuration snapshot.','Windows workspace context (','Windows configuration checked:','Windows configuration update.'];
+  const marker='Explain compatibility limits when they affect the requested operation or when the user asks.';
+  if(prefixes.some(p=>text.startsWith(p))){
+    const idx=text.indexOf(marker);
+    text=idx>=0?text.slice(idx+marker.length).trim():'';
+  }
+  return text;
+}
 function basename(p){return String(p||'').replace(/[\\/]+$/,'').split(/[\\/]/).pop()||String(p||'');}
 const localeKey=value=>String(value||'').toLowerCase().startsWith('zh')?'zh-CN':'en';
 function ago(t,iso){
@@ -218,7 +240,7 @@ export function mount(container,api){
   let locale=localeKey(api.locale||document.documentElement.lang||navigator.language);
   let scheme=resolveScheme(api);
   let t=TEXT[locale];
-  const state={tab:'active',lists:{active:null,archived:null},loading:false,probing:false,busy:false,error:null,
+  const state={tab:'active',lists:{active:null,archived:null},loading:false,probing:false,switchingRoute:null,routeNote:null,busy:false,error:null,
     selected:new Set(),project:'',query:'',age:0,dialog:null,report:null,
     methods:new Set(),status:null,claude:{loading:false,value:null,error:null,note:null},
     storage:{plan:null,relays:null}};
@@ -226,7 +248,6 @@ export function mount(container,api){
   const alive=()=>!disposed&&!api.signal?.aborted;
   const has=method=>state.methods.has(method);
   const run=(method,params)=>call(api.backend,method,params,alive);
-  const iconUrl=typeof api.assets?.url==='function'?api.assets.url('images/icon.png'):null;
 
   const root=el('div',{class:'cvb','data-theme':scheme});
   const dialog=el('dialog',{class:'cvb-dialog','data-theme':scheme,'aria-modal':'true'});
@@ -283,10 +304,27 @@ export function mount(container,api){
     }
   }
 
+  async function switchRoute(routeName){
+    if(state.switchingRoute||!has('bridge.route.select'))return;
+    state.switchingRoute=routeName;state.routeNote=null;state.error=null;render();
+    try{
+      const reply=await run('bridge.route.select',{route:routeName});
+      if(!reply.ok)throw new Error(reply.error?.message||reply.error?.code);
+      state.routeNote=t.routeSwitched(reply.result.preferredRoute);
+      await loadStatus();
+    }catch(error){
+      if(alive())state.error=error.message;
+    }finally{
+      state.switchingRoute=null;
+      if(alive())render();
+    }
+  }
+
   async function hydrateFromCache(){
     try{
-      const [cInfo,cActive,cArchived,cClaude]=await Promise.all([
+      const [cInfo,cAll,cActive,cArchived,cClaude]=await Promise.all([
         api.backend.invoke('cached',{method:'info',params:{}}).catch(()=>null),
+        api.backend.invoke('cached',{method:'sessions.list',params:{scope:'all'}}).catch(()=>null),
         api.backend.invoke('cached',{method:'sessions.list',params:{scope:'active'}}).catch(()=>null),
         api.backend.invoke('cached',{method:'sessions.list',params:{scope:'archived'}}).catch(()=>null),
         api.backend.invoke('cached',{method:'claude.status',params:{}}).catch(()=>null),
@@ -294,8 +332,15 @@ export function mount(container,api){
       if(!alive())return false;
       let painted=false;
       if(cInfo?.response?.ok){state.methods=new Set(cInfo.response.result.methods||[]);painted=true;}
-      if(cActive?.response?.ok){state.lists.active=cActive.response.result;painted=true;}
-      if(cArchived?.response?.ok){state.lists.archived=cArchived.response.result;painted=true;}
+      if(cAll?.response?.ok){
+        const all=cAll.response.result;
+        state.lists.active={...all,sessions:all.sessions.filter(r=>r.scope==='active')};
+        state.lists.archived={...all,sessions:all.sessions.filter(r=>r.scope==='archived')};
+        painted=true;
+      }else{
+        if(cActive?.response?.ok){state.lists.active=cActive.response.result;painted=true;}
+        if(cArchived?.response?.ok){state.lists.archived=cArchived.response.result;painted=true;}
+      }
       if(cClaude?.response?.ok){state.claude.value=cClaude.response.result;painted=true;}
       if(painted)render();
       return painted;
@@ -310,6 +355,15 @@ export function mount(container,api){
     finally{state.claude.loading=false;if(alive())render();}
   }
   async function loadSessions(){
+    // Single-SSH combined fetch for active + archived; falls back on older servers.
+    const combined=await run('sessions.list',{scope:'all'});
+    if(combined.ok){
+      const all=combined.result;
+      state.lists.active={...all,sessions:all.sessions.filter(r=>r.scope==='active')};
+      state.lists.archived={...all,sessions:all.sessions.filter(r=>r.scope==='archived')};
+      return;
+    }
+    if(combined.error?.code!=='INVALID_ARGUMENT')throw new Error(combined.error?.message||combined.error?.code);
     const [active,archived]=await Promise.all(['active','archived'].map(scope=>run('sessions.list',{scope})));
     for(const [scope,reply] of [['active',active],['archived',archived]]){
       if(!reply.ok)throw new Error(reply.error?.message||reply.error?.code);
@@ -436,8 +490,11 @@ export function mount(container,api){
     const usage=(state.lists.active||state.lists.archived)?.storage;
     const activeCount=state.lists.active?.sessions?.length;
 
+    const connectMs=state.status?.connection?.connectMs;
     const latencyVal=Number.isFinite(view?.rttMs)?view.rttMs+' ms':(view?.state==='ready'?t.readyLatency:view?.state==='connected'?t.conn.connected:'-');
-    const latencySub=view?.details?.[0]||t.probePrompt;
+    const latencySub=Number.isFinite(connectMs)&&Number.isFinite(view?.rttMs)
+      ?t.handshakeSub(connectMs,view.rttMs)
+      :(view?.details?.[0]||t.probePrompt);
 
     let claudeText=claude.loading&&!cval?t.checking:(cval?.installed||claude.error||'-');
     let claudeTag=null,claudeBtn=null;
@@ -448,6 +505,29 @@ export function mount(container,api){
         claudeBtn=button('clay',t.update,()=>openDialog('update'),{iconName:'download',disabled:state.busy,action:'update',sm:true});
       }
     }
+
+    const routes=Array.isArray(state.status?.routes)?state.status.routes:[];
+    const canSwitch=routes.length>1&&has('bridge.route.select');
+    const routeRow=routes.length>1?el('div',{class:'cvb-routes'},
+      el('span',{class:'cvb-routes__label',text:t.routesLabel}),
+      routes.map(r=>{
+        const dotState=r.reachable===true?'ok':r.reachable===false?'bad':'idle';
+        const kindLabel=t.routeKinds[r.kind]||r.kind||'';
+        const speedText=r.reachable===true&&Number.isFinite(r.rttMs)?r.rttMs+' ms':(r.reachable===false?t.routeDown:kindLabel);
+        return el('button',{
+          type:'button',
+          class:'cvb-route-pill',
+          'aria-pressed':String(r.preferred===true),
+          disabled:!canSwitch||Boolean(state.switchingRoute)||r.preferred===true,
+          title:r.connectMs?t.handshakeSub(r.connectMs,r.rttMs??r.connectMs):(r.name+' ('+kindLabel+')'),
+          onclick:()=>void switchRoute(r.name),
+        },
+          el('span',{class:'cvb-route-dot','data-state':dotState}),
+          el('span',{text:r.name}),
+          el('span',{class:'cvb-route-meta',text:speedText}),
+          r.fastest?el('span',{class:'cvb-route-tag cvb-route-tag--fast',text:t.routeFastest}):null,
+          r.preferred?el('span',{class:'cvb-route-tag',text:t.routeCurrent}):null);
+      })):null;
 
     return el('section',{class:'cvb-hero'},
       el('div',{class:'cvb-hero__top'},
@@ -471,7 +551,9 @@ export function mount(container,api){
         el('div',{class:'cvb-metric'},
           el('span',{class:'cvb-metric__label',text:t.metricClaude}),
           el('div',{class:'cvb-metric__val'},el('span',{text:claudeText}),claudeTag,claudeBtn),
-          el('span',{class:'cvb-metric__sub',text:claude.note||(state.status?.pluginVersion?'Bridge v'+state.status.pluginVersion:'')}))));
+          el('span',{class:'cvb-metric__sub',text:claude.note||(state.status?.pluginVersion?'Bridge v'+state.status.pluginVersion:'')}))),
+      routeRow,
+      state.routeNote?el('div',{class:'cvb-hero__hint',text:state.routeNote}):null);
   }
 
   function selectBox(id,disabled,title){
@@ -491,10 +573,11 @@ export function mount(container,api){
     const stamp=state.tab==='archived'&&row.archivedAt?row.archivedAt:row.lastActiveAt;
     const when=(state.tab==='archived'&&row.archivedAt?t.archivedAt:t.lastActive)+' '+ago(t,stamp);
     const resume=i.incomplete&&row.state==='idle'?button('secondary',t.resume,()=>void apply(PHASE_METHOD[i.incomplete],[row],{}),{disabled:state.busy,action:'resume',sm:true}):null;
+    const displayTitle=cleanTitle(row.title)||row.title||t.noTitle;
     return el('article',{class:'cvb-row'+(state.selected.has(row.id)?' is-selected':'')},
       selectBox(row.id,!i.selectable,i.selectable?undefined:t.notSelectable),
       el('div',{class:'cvb-row__copy'},
-        el('strong',{title:row.title||row.id,text:row.title||t.noTitle}),
+        el('strong',{title:displayTitle,text:displayTitle}),
         el('span',{class:'cvb-row__meta'},el('span',{text:project}),el('span',{title:absolute(locale,stamp),text:when}),el('span',{text:bytes(row.bytes)}),el('span',{class:'cvb-id',title:row.id,text:row.id.slice(0,8)})),
         row.project?.localCwd?el('code',{class:'cvb-row__path',title:row.project.localCwd,text:row.project.localCwd}):null),
       el('div',{class:'cvb-row__aside'},badges,resume));
@@ -583,10 +666,6 @@ export function mount(container,api){
       if(name==='storage'?!state.storage.plan:!state.lists[name])void refresh();
     }},label,count===undefined?null:[' ',el('span',{class:'cvb-tab__count',text:String(count)})]);
     root.replaceChildren(...[
-      el('header',{class:'cvb-header'},
-        el('div',{class:'cvb-header__brand'},
-          iconUrl?el('img',{class:'cvb-header__icon',src:iconUrl,alt:''}):null,
-          el('div',{},el('h2',{class:'cvb-title',text:t.title}),el('p',{class:'cvb-description',text:t.description})))),
       renderHero(),
       el('div',{class:'cvb-tabs',role:'group'},tab('active',t.active,state.lists.active?.sessions.length),tab('archived',t.archived,state.lists.archived?.sessions.length),
         has('storage.plan')?tab('storage',t.storage,state.storage.plan?.items.length):null),

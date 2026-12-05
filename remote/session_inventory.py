@@ -44,6 +44,31 @@ def transcripts(session_id=None):
     return paths, uncertain
 
 
+BRIDGE_CONTEXT_PREFIXES = (
+    'Current workspace permission mode:',
+    'Current Windows configuration snapshot.',
+    'Windows workspace context (',
+    'Windows configuration checked:',
+    'Windows configuration update.',
+)
+BRIDGE_CONTEXT_END = 'Explain compatibility limits when they affect the requested operation or when the user asks.'
+
+
+def strip_bridge_context(text):
+    value = text.strip()
+    if value.startswith('# Files mentioned by the user:') and '## My request:' in value:
+        value = value.split('## My request:', 1)[1].strip()
+    if any(value.startswith(prefix) for prefix in BRIDGE_CONTEXT_PREFIXES):
+        if BRIDGE_CONTEXT_END in value:
+            value = value.split(BRIDGE_CONTEXT_END, 1)[1].strip()
+        else:
+            return ''
+        while value.startswith(('Existing local tasks;', 'Explicitly attached local media:')):
+            parts = value.split('\n\n', 1)
+            value = parts[1].strip() if len(parts) > 1 else ''
+    return value
+
+
 def user_text(message):
     if not isinstance(message, dict) or message.get('role') != 'user':
         return None
@@ -51,8 +76,15 @@ def user_text(message):
     if isinstance(content, list):
         if any(isinstance(block, dict) and block.get('type') == 'tool_result' for block in content):
             return None
-        content = ' '.join(block['text'] for block in content if isinstance(block, dict)
-                           and block.get('type') == 'text' and isinstance(block.get('text'), str))
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str):
+                cleaned = strip_bridge_context(block['text'])
+                if cleaned:
+                    parts.append(cleaned)
+        content = ' '.join(parts)
+    elif isinstance(content, str):
+        content = strip_bridge_context(content)
     if not isinstance(content, str):
         return None
     text = ''.join(char for char in content if unicodedata.category(char) != 'Cc').strip()

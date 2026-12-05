@@ -1,7 +1,10 @@
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {getBridgeConfig,shellQuote} from './bridge-config.mjs';
 import {SshRoutes,routeFailureReason,classifySshFailure} from './ssh-routes.mjs';
+const defaultStateDir=path.join(path.dirname(fileURLToPath(import.meta.url)),'state');
 import {BRIDGE_PROTOCOL} from '../bridge-protocol.mjs';
 import {deliveryError} from './delivery-outcome.mjs';
 import {FlowReceiver,FlowSender,flowLimits,JsonWriter,readJsonLines,jsonFrame,transportError,MAX_QUEUE_BYTES} from '../transport-streams.mjs';
@@ -71,7 +74,7 @@ export class SshTransport{
   }
   async reconnect(){
     const config=getBridgeConfig(),started=Date.now();
-    this.routes??=new SshRoutes(config);
+    this.routes??=new SshRoutes(config,this.spawnProcess===spawn?{stateDir:defaultStateDir}:{});
     const attempts=this.routes.length===1?4:this.routes.length;
     this.state(this.epoch?'reconnecting':'connecting');
     let error;
