@@ -11,7 +11,7 @@ const REASONS={
 };
 const TEXT={
   'zh-CN':{
-    title:'Claude VPS 连接状态',
+    title:'Claude VPS 状态',
     days:n=>n+' 天前',hours:n=>n+' 小时前',minutes:n=>n+' 分钟前',now:'刚刚',inMinutes:n=>n+' 分钟后',
     conn:{connected:'已连接',reconnecting:'正在重连',unavailable:'连接不可用',unknown:'未连接',stale:'新版本待生效'},
     short:{connected:'已连接',reconnecting:'重连中',unavailable:'不可用',unknown:'未连接',stale:'待生效'},
@@ -21,11 +21,11 @@ const TEXT={
     route:(n,k)=>'当前线路：'+n+(k&&k!==n?'（'+k+'）':''),
     mismatch:'实际入口与预期线路不一致',
     switched:(a,b,r,w)=>'最近切换：'+(a||'?')+' → '+(b||'?')+(r?'（'+r+'）':'')+' · '+w,
-    refresh:'刷新',refreshing:'刷新中…',hide:'隐藏挂件',close:'收起',
-    dragHint:'可拖动位置；点击展开详情',
+    refresh:'刷新',refreshing:'刷新中…',miniOn:'缩成圆点',miniOff:'显示文字',hide:'隐藏',close:'收起',
+    dragHint:'按住可拖动到任意位置；点击展开详情',
   },
   en:{
-    title:'Claude VPS Connection',
+    title:'Claude VPS Status',
     days:n=>n+' d ago',hours:n=>n+' h ago',minutes:n=>n+' min ago',now:'just now',inMinutes:n=>n+' min',
     conn:{connected:'Connected',reconnecting:'Reconnecting',unavailable:'Unavailable',unknown:'Idle',stale:'Update pending'},
     short:{connected:'Connected',reconnecting:'Reconnecting',unavailable:'Offline',unknown:'Idle',stale:'Pending'},
@@ -35,12 +35,13 @@ const TEXT={
     route:(n,k)=>'Route: '+n+(k&&k!==n?' ('+k+')':''),
     mismatch:'Observed ingress differs from the route',
     switched:(a,b,r,w)=>'Last switch: '+(a||'?')+' → '+(b||'?')+(r?' ('+r+')':'')+' · '+w,
-    refresh:'Refresh',refreshing:'Refreshing…',hide:'Hide',close:'Collapse',
-    dragHint:'Drag to move; click for details',
+    refresh:'Refresh',refreshing:'Refreshing…',miniOn:'Dot mode',miniOff:'Show label',hide:'Hide',close:'Close',
+    dragHint:'Drag anywhere; click for details',
   },
 };
 
-const POLL_MS=500,STATUS_MS=15000,POS_KEY='cvb-vps-widget-pos-v1';
+const POLL_MS=500,STATUS_MS=15000,EDGE=8;
+const POS_KEY='cvb-vps-widget-xy-v2',MINI_KEY='cvb-vps-widget-mini-v1';
 const localeKey=value=>String(value||'').toLowerCase().startsWith('zh')?'zh-CN':'en';
 
 function ago(t,iso){
@@ -71,7 +72,7 @@ function describeStatus(status,locale,unavailableReason){
   if(!status){
     return {
       kind:'idle',
-      pillText:'VPS · '+(unavailableReason?t.short.unavailable:t.short.unknown),
+      pillText:'VPS',
       label:unavailableReason?t.conn.unavailable:t.conn.unknown,
       details:[unavailableReason||t.unknownHint],
     };
@@ -80,7 +81,7 @@ function describeStatus(status,locale,unavailableReason){
   const state=stale?'stale':status.connection?.state||'unknown';
   const kind={connected:'ok',reconnecting:'warn',unavailable:'bad',stale:'warn'}[state]||'idle';
   const route=status.route||{};
-  const pillSuffix=state==='connected'&&route.name?route.name:(t.short[state]||t.short.unknown);
+  const suffix=state==='connected'&&route.name?route.name:(t.short[state]||t.short.unknown);
   const details=[];
   if(stale)details.push(t.staleHint);
   if(state==='unknown')details.push(t.unknownHint);
@@ -90,7 +91,7 @@ function describeStatus(status,locale,unavailableReason){
   if(sw?.at&&Date.now()-Date.parse(sw.at)<86400000){
     details.push(t.switched(sw.from,sw.to,reasons[sw.reason]||sw.reason,ago(t,sw.at)));
   }
-  return {kind,pillText:'VPS · '+pillSuffix,label:t.conn[state]||t.conn.unknown,details};
+  return {kind,pillText:state==='unknown'?'VPS':'VPS · '+suffix,label:t.conn[state]||t.conn.unknown,details};
 }
 
 function readSavedPos(){
@@ -98,14 +99,13 @@ function readSavedPos(){
     const raw=localStorage.getItem(POS_KEY);
     if(!raw)return null;
     const pos=JSON.parse(raw);
-    if(Number.isFinite(pos?.right)&&Number.isFinite(pos?.bottom))return pos;
+    if(Number.isFinite(pos?.x)&&Number.isFinite(pos?.y))return pos;
   }catch{}
   return null;
 }
-
-function savePos(pos){
-  try{localStorage.setItem(POS_KEY,JSON.stringify(pos));}catch{}
-}
+function savePos(pos){try{localStorage.setItem(POS_KEY,JSON.stringify(pos));}catch{}}
+function readMini(){try{return localStorage.getItem(MINI_KEY)==='1';}catch{return false;}}
+function saveMini(flag){try{localStorage.setItem(MINI_KEY,flag?'1':'0');}catch{}}
 
 function el(tag,attrs,children){
   const node=document.createElement(tag);
@@ -123,29 +123,80 @@ function el(tag,attrs,children){
 export async function mount(root,api){
   let locale=localeKey(api.locale||document.documentElement.lang||navigator.language);
   let scheme=api.colorScheme==='dark'?'dark':'light';
-  let visible=true,expanded=false,polling=false,supported=null,status=null,errorText='',timer=null,stopped=false;
-  let pos=readSavedPos()||{right:18,bottom:18};
+  let visible=true,expanded=false,mini=readMini(),polling=false,supported=null,status=null,errorText='',timer=null,stopped=false;
+  const vw=()=>window.innerWidth||1280;
+  const vh=()=>window.innerHeight||800;
+  let pos=readSavedPos()||{x:Math.max(EDGE,vw()-110),y:Math.max(EDGE,vh()-36)};
+  let pillEl=null;
 
   const wrap=el('div',{class:'cvbw','data-theme':scheme});
   root.replaceChildren(wrap);
 
+  function pillSize(){
+    const rect=pillEl?.getBoundingClientRect?.();
+    if(rect&&rect.width>0&&rect.height>0)return {w:rect.width,h:rect.height};
+    return mini?{w:22,h:22}:{w:84,h:22};
+  }
+
   function applyPos(){
-    const maxR=Math.max(12,(window.innerWidth||1280)-140);
-    const maxB=Math.max(12,(window.innerHeight||800)-48);
-    const r=Math.min(maxR,Math.max(12,Math.round(pos.right)));
-    const b=Math.min(maxB,Math.max(12,Math.round(pos.bottom)));
-    wrap.style.right=r+'px';
-    wrap.style.bottom=b+'px';
+    const {w,h}=pillSize();
+    const x=Math.min(Math.max(EDGE,vw()-w-EDGE),Math.max(EDGE,Math.round(pos.x)));
+    const y=Math.min(Math.max(EDGE,vh()-h-EDGE),Math.max(EDGE,Math.round(pos.y)));
+    pos={x,y};
+    wrap.style.left=x+'px';
+    wrap.style.top=y+'px';
+    wrap.dataset.vpos=y<vh()/2?'top':'bottom';
+    wrap.dataset.hpos=x<vw()/2?'left':'right';
   }
 
   function render(){
     wrap.dataset.theme=scheme;
-    if(!visible){wrap.hidden=true;wrap.replaceChildren();return;}
+    if(!visible){wrap.hidden=true;wrap.replaceChildren();pillEl=null;return;}
     wrap.hidden=false;
-    applyPos();
     const t=TEXT[locale];
     const view=describeStatus(status,locale,errorText);
     const nodes=[];
+
+    let dragging=false,moved=false,startX=0,startY=0,origX=pos.x,origY=pos.y;
+    const pill=el('button',{
+      type:'button',
+      class:'cvbw-pill cvbw-pill-'+view.kind+(mini?' cvbw-pill-mini':''),
+      title:[view.label,...view.details,t.dragHint].join('\n'),
+      'aria-expanded':String(expanded),
+      'aria-label':view.label+' · '+view.pillText,
+      on:{
+        pointerdown(ev){
+          if(ev.button!==0)return;
+          ev.preventDefault();
+          dragging=true;moved=false;startX=ev.clientX;startY=ev.clientY;origX=pos.x;origY=pos.y;
+          try{pill.setPointerCapture(ev.pointerId);}catch{}
+        },
+        pointermove(ev){
+          if(!dragging)return;
+          const dx=ev.clientX-startX,dy=ev.clientY-startY;
+          if(!moved&&Math.hypot(dx,dy)<4)return;
+          moved=true;
+          if(expanded){expanded=false;const card=wrap.querySelector?.('.cvbw-card');card?.remove?.();}
+          pos={x:origX+dx,y:origY+dy};
+          applyPos();
+        },
+        pointerup(ev){
+          if(!dragging)return;
+          dragging=false;
+          try{pill.releasePointerCapture(ev.pointerId);}catch{}
+          if(moved){savePos(pos);return;}
+          expanded=!expanded;
+          render();
+          if(expanded)void poll(true);
+        },
+        pointercancel(){dragging=false;},
+      },
+    },mini
+      ?[el('span',{class:'cvbw-dot cvbw-dot-'+view.kind})]
+      :[el('span',{class:'cvbw-dot cvbw-dot-'+view.kind}),el('span',{class:'cvbw-pill-text'},view.pillText)]
+    );
+    pillEl=pill;
+    nodes.push(pill);
 
     if(expanded){
       const lines=view.details.map(line=>el('div',{class:'cvbw-line'},line));
@@ -160,50 +211,15 @@ export async function mount(root,api){
         el('div',{class:'cvbw-body'},lines),
         el('div',{class:'cvbw-actions'},[
           el('button',{type:'button',class:'cvbw-btn',disabled:polling,on:{click:()=>{void poll(true);}}},polling?t.refreshing:t.refresh),
+          el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{mini=!mini;saveMini(mini);render();}}},mini?t.miniOff:t.miniOn),
           el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{void hideWidget();}}},t.hide),
           el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{expanded=false;render();}}},t.close),
         ]),
       ]));
     }
 
-    let dragging=false,moved=false,startX=0,startY=0,origR=pos.right,origB=pos.bottom;
-    const pill=el('button',{
-      type:'button',
-      class:'cvbw-pill cvbw-pill-'+view.kind,
-      title:t.dragHint,
-      'aria-expanded':String(expanded),
-      'aria-label':view.label+' · '+view.pillText,
-      on:{
-        pointerdown(ev){
-          if(ev.button!==0)return;
-          dragging=true;moved=false;startX=ev.clientX;startY=ev.clientY;origR=pos.right;origB=pos.bottom;
-          try{pill.setPointerCapture(ev.pointerId);}catch{}
-        },
-        pointermove(ev){
-          if(!dragging)return;
-          const dx=ev.clientX-startX,dy=ev.clientY-startY;
-          if(!moved&&Math.hypot(dx,dy)<4)return;
-          moved=true;
-          pos={right:origR-dx,bottom:origB-dy};
-          applyPos();
-        },
-        pointerup(ev){
-          if(!dragging)return;
-          dragging=false;
-          try{pill.releasePointerCapture(ev.pointerId);}catch{}
-          if(moved){savePos(pos);return;}
-          expanded=!expanded;
-          render();
-          if(expanded)void poll(true);
-        },
-        pointercancel(){dragging=false;},
-      },
-    },[
-      el('span',{class:'cvbw-dot cvbw-dot-'+view.kind}),
-      el('span',{class:'cvbw-pill-text'},view.pillText),
-    ]);
-    nodes.push(pill);
     wrap.replaceChildren(...nodes);
+    applyPos();
   }
 
   async function hideWidget(){
