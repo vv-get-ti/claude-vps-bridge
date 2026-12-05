@@ -39,7 +39,7 @@ export function mcpOperation(request){
   if(server==='playwright'&&(!name.startsWith('browser_')||excluded.has(name)))throw new Error('Unsupported browser tool');
   return {tool:request.tool,input:request.arguments??{},mutating:server==='playwright'&&(!passive.has(name)||!!request.arguments?.filename),file:'',command:''};
 }
-const expired=()=>new Error('Browser connection expired; reconnect MCP before calling a tool. No call was replayed');
+const expired=()=>Object.assign(new Error('Browser connection expired; reconnect MCP before calling a tool. No call was replayed'),{code:'BROWSER_CONNECTION_EXPIRED'});
 export function validateMcpLimits(value={}){
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Browser lifecycle options must be an object');
   const defaults={idleTimeoutMs:600000,requestTimeoutMs:95000,maxClients:8,maxPendingPerClient:32,maxFrameBytes:8*1024*1024};

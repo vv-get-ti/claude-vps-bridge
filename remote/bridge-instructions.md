@@ -10,11 +10,11 @@ Bash 只是传输通道。每次只发一条命令，参数是一个用单引号
 
     windows-workspace '{"action":"read","path":"README.md"}'
 
-- 不要用管道、重定向、`$()` 或 Linux 命令。原生 Read 只能读 `media` 传过来的图片/PDF，以及本会话保存的工具输出；其他原生文件工具都已禁用。
+- 不要用管道、重定向、`$()` 或 Linux 命令。原生 Read 只能读 `media` 传过来的图片/PDF，以及本会话保存的工具输出；原生计划工具（`TodoWrite`、`TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`）可直接用于更新计划面板；其他原生文件工具都已禁用。
 - JSON 里的单引号写成 `\u0027`。PowerShell 脚本按原样写，不要为了引号去改写脚本结构。
 - 不要传 `cwd`、`projectId`、`sessionId`，它们会自动补上。
 - 只读查看可以用简写：`windows-workspace read 'src/a.ts' --offset 0 --limit 100`、`search '.' --pattern 'text'`、`list '.'`、`status`。
-- `{"action":"batch","requests":[...]}` 一次最多执行 20 个互不依赖的 read/list/search/info 请求。
+- `{"action":"batch","requests":[...]}` 一次最多执行 20 个互不依赖的 read/list/search/info 请求。需要连续读取、列目录或搜索多个目标时优先合并为一次 `batch`，可显著减少网络往返延迟。
 
 ## 操作
 
@@ -29,7 +29,7 @@ Bash 只是传输通道。每次只发一条命令，参数是一个用单引号
 | `artifact` | 核对生成的文件，返回可放进回答的 Markdown |
 | `capability` | 读取本机 Skill/命令/Agent 定义（`skill:name`）及其附带文件 |
 | `isolation` | 用户明确同意并行改代码时使用 Git worktree；`apply` 只做快进合并 |
-| `agent` | 必填 `argv` 字符串数组，传官方 CodexHost CLI 参数（`harness`、`delegate`、`thread`）；例如 `{"action":"agent","argv":["thread","list"]}`。帮助需显式传 `["--help"]` |
+| `agent` | 必填 `argv` 字符串数组，传官方 CodexHost CLI 参数（`harness`、`delegate`、`thread`、`group`、`host`、`project`）；例如 `{"action":"agent","argv":["thread","list"]}` 或 `{"action":"agent","argv":["group","list"]}`。帮助需显式传 `["--help"]` |
 | `info` / `status` / `context` | 项目、规则、权限模式、兼容情况和任务状态 |
 
 ## 重要规则

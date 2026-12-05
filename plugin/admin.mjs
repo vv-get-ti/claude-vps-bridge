@@ -19,6 +19,7 @@ const types={integer:Number.isInteger,string:v=>typeof v==='string',object,
   uuid:v=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v),
   storageId:v=>typeof v==='string'&&/^[vw]-[0-9a-f]{64}$/.test(v),
   revision:v=>typeof v==='string'&&v.length>0&&v.length<=256,
+  version:v=>typeof v==='string'&&v.trim().length>0&&v.length<=128,
   project:v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v),
   scope:v=>['active','archived'].includes(v),boolean:v=>typeof v==='boolean'};
 function check(value,fields,at){
@@ -63,7 +64,7 @@ export async function admin(request,{directory=root,installedRoot=path.join(os.h
   }
   let config;
   try{config=getConfig(configArgs);}catch{return configurationUnavailable();}
-  if(method==='claude.status'||method==='claude.update')return claude(config,method==='claude.status'?'check':'update');
+  if(method==='claude.status'||method==='claude.update')return claude(config,method==='claude.status'?'check':'update',params.confirmedVersion!==undefined?{confirmedVersion:params.confirmedVersion}:undefined);
   if(method==='relays.list'){
     const reply=await remote(config,method,params);
     if(reply.ok){

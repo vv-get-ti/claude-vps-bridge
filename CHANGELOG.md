@@ -1,5 +1,34 @@
 # 更新记录
 
+## 0.17.0 · 2026-12-05
+
+跟进官方 CodexHost 0.35.1（本地离线升级校验与隔离测试通过；真实 VPS 与桌面激活验收需单独进行）。
+
+**会话、模型与计费**
+
+- 新增无状态冷读历史 `adapter.readSnapshot`：不打开会话即可按 `nativeRef` 读取历史记录，保持独立冷读缓存并在打开同会话时清理冷缓存；远端未升级时返回 `unsupported`，无效目录或引用直接拒绝。
+- 支持草稿预热 `prewarm` 惰性创建：打开预热会话及切换模型、思考强度、权限模式时不触发远端建连，仅在发送首条消息时携带已选配置升格为真实会话；空会话 `hasBackgroundWork()` 同步返回 `false`，未发消息直接关闭不发远端请求。
+- 修复自主轮次本机状态同步与会话控制：后台任务触发 `turn.started` / `turn.autonomous.started` 自主轮次时自动同步本机 `ctx.turnId`（避免串轮与模型观测报错），新增 `session.stopBackgroundWork()` 与 `session.commands.staticCatalog`。
+- 新增 `normalizeStoredModelRef`：支持旧 `claude-model-v1.` base64url 前缀与 `fable` / `claude-fable` / `fable [1m]` 浮动别名向最新版本映射（无日期优先，版本并列时不臆测返回），带 `serviceTier` 未命中时返回 `undefined`。
+- 支持多计费源 `adapter.inspectAccounts` 与预付余额 `balance()` / `refreshBalance()`（与 `credits()` 互斥），收到 `session.accountCredits.changed` 事件时清除 60 秒刷新缓存；错误码统一收敛到 17 个标准 `HarnessErrorCode` 并保留 `resetsAt`。
+- 遵守 VPS 上 Claude Code 的更新策略限制（如 `DISABLE_UPDATES`、最小/最大版本策略），并为更新操作增加 `confirmedVersion` 确认门禁；放行 Claude Code 原生计划工具（`TodoWrite` 与 `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`）以接入实时计划面板与持久化计划。
+
+**Agent 协作、群聊与浏览器 MCP**
+
+- 支持 CodexHost 群聊 `group` 及只读 `host` / `project` 命令组；`plan` 模式下拒绝 `group post`、`group memory update`、`group member rebind` 与 `thread answer`，放行只读群聊查询与 `--help`；纯 `--role` 委派按角色匹配 Agent 权限规则。
+- 加固委派参数与写锁协调：`--task "-h"` / `--task "--help"` 等自由文本不再触发帮助或绕过 `--cwd` / `--parent-thread` 与写锁校验，自由文本中的 `--format` 不被拆改；支持 `thread://` 与 `codex://threads/` 及前置选项匹配释放写锁；CLI 返回 `THREAD_BUSY` 等确定未投递错误时自动释放写锁，而 `RUNTIME_UNREACHABLE` 或无 JSON 未知错误仍保守保留；已登记子线程结束后可通过空闲 `thread send` 重新取锁；`--mailbox true` 在新轮次未启动或仍有待投递邮件时保留写锁。
+- 加固浏览器 MCP（`remote/mcp-local.py`）：连接过期时在锁内单次重连并恢复工具目录，未重新导航前不盲目复用旧页面。
+
+**响应速度优化**
+
+- 打开会话与结束轮次控制合并：`open` 合并为 `prepare-open` + `activate-open`（控制往返从 4 次减至 2 次），轮次收尾合并为 `finish-turn`（2 次减至 1 次），并保持对旧版远端回退兼容；附件传输改为并发。
+- 只读工具预取与直连 Hook：允许执行的 `read` / `list` / `search` / `info` / `batch` 在 `PreToolUse` 权限预检同一次往返内预取结果（受写操作代际隔离与单次消费保护，配置 `PostToolUse` / `PostToolUseFailure` 钩子时自动跳过），实际工具执行命中本地缓冲零网络往返；`workspace-guard.py` 直接走 Unix 域套接字发预检，省去嵌套启动 Python 子进程。
+- 本机热点缓存与长连接预热：`projectEnvironment` 改为并发扫描并基于文件/目录校验缓存（热命中约 2 ms，规则增删改立即失效）；缓存 `Export-CodexHostBridgeContext.ps1` 与 30 秒只读健康检查；通过 CodexHost 0.35.1 官方 `warmup` 钩子静默预热 SSH 长连接并缓存 5 分钟健康检查。
+
+**可选扩展（0.3.0）**
+
+- 扩展升级至 `0.3.0`（`manifestVersion: 2`），管理页面同时支持 CodexHost Desktop 设置页与 Web 插件工作区，并在 Web 与独立桌面壳提供原生右侧栏 **VPS 会话** 标签页入口。
+
 ## 0.16.0 · 2026-11-21
 
 跟进官方 CodexHost 0.22.0 与 0.23.0，新增 VPS 会话管理。离线升级检查以 0.21.0 为基线、0.23.0 官方发布包为目标通过；真实 VPS 与桌面验收单独进行。

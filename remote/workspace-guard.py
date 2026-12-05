@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native Claude PreToolUse hook: route project operations to Windows, not VPS."""
-import json, re, shlex, sys, subprocess, os, hashlib, importlib.util
+import json, re, shlex, sys, subprocess, os, hashlib, importlib.util, socket
 from pathlib import Path
 from bridge_paths import ROOT, WORKSPACE_ROOT, WORKSPACE_COMMAND
 WORKSPACE_NAMES=('windows-workspace','/usr/local/bin/windows-workspace',WORKSPACE_COMMAND)
@@ -26,7 +26,35 @@ def structured(command):
     raise ValueError('Unsupported command')
 
 def preflight(operation,mode):
-    result=subprocess.run([WORKSPACE_COMMAND,'--internal',json.dumps({'action':'preflight','request':operation,'permissionMode':mode})],capture_output=True,text=True,timeout=150)
+    req={'action':'preflight','request':operation}
+    if isinstance(mode,str) and mode:req['permissionMode']=mode
+    endpoint=os.environ.get('WINDOWS_TOOL_SOCKET')
+    if endpoint:
+        cwd=os.environ.get('WINDOWS_PROJECT_CWD')
+        project_id=os.environ.get('WINDOWS_PROJECT_ID')
+        if not cwd and (Path.cwd()/'.windows-project.json').is_file():
+            mapping=json.loads((Path.cwd()/'.windows-project.json').read_text(encoding='utf8'))
+            cwd,project_id=mapping.get('localCwd'),mapping.get('projectId')
+        for name,val in (('cwd',cwd),('projectId',project_id),('sessionId',os.environ.get('WINDOWS_BRIDGE_SESSION'))):
+            if val:req[name]=val
+        payload={'sessionId':os.environ.get('WINDOWS_BRIDGE_SESSION'),'token':os.environ.get('WINDOWS_TOOL_TOKEN'),'request':req,'internal':True}
+        encoded=(json.dumps(payload,ensure_ascii=False)+'\n').encode('utf8')
+        if len(encoded)>48*1024*1024:raise ValueError('Preflight request exceeds 48 MiB')
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+            conn.settimeout(115);conn.connect(endpoint)
+            conn.sendall(encoded)
+            chunks=[];size=0
+            while True:
+                chunk=conn.recv(65536)
+                if not chunk:raise ValueError('Preflight channel closed')
+                size+=len(chunk)
+                if size>48*1024*1024:raise ValueError('Preflight response exceeds 48 MiB')
+                chunks.append(chunk)
+                if b'\n' in chunk:break
+        reply=json.loads(b''.join(chunks).split(b'\n',1)[0])
+        if not reply.get('ok'):raise ValueError(reply.get('error',{}).get('message','Preflight failed'))
+        return reply['value']
+    result=subprocess.run([WORKSPACE_COMMAND,'--internal',json.dumps({'action':'preflight','request':operation,**({'permissionMode':mode} if isinstance(mode,str) and mode else {})})],capture_output=True,text=True,timeout=150)
     if result.returncode:raise ValueError(result.stderr[-2000:])
     return json.loads(result.stdout)
 
@@ -92,7 +120,7 @@ if __name__ == '__main__':
                 output.update(permissionDecision=decision['decision'],permissionDecisionReason=decision['reason'])
             if decision.get('additionalContext'):output['additionalContext']=decision['additionalContext']
             print(json.dumps({'hookSpecificOutput':output}))
-        elif name in ('AskUserQuestion', 'WebSearch', 'WebFetch'):
+        elif name in ('AskUserQuestion', 'WebSearch', 'WebFetch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'):
             print('{}')
         else:
             print(json.dumps({'hookSpecificOutput':{'hookEventName':'PreToolUse','permissionDecision':'deny','permissionDecisionReason':'This session operates a Windows project. Use windows-workspace with one single-quoted JSON argument, or the literal windows-agent CLI. Native VPS filesystem/shell operations are not this workspace. Use action info for project details.'}}))

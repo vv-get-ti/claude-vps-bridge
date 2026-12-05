@@ -35,6 +35,19 @@ $path = Join-Path $directory 'session.json'
 $temporaryPath = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
 $context | ConvertTo-Json | Set-Content -LiteralPath $temporaryPath -Encoding utf8NoBOM
 [IO.File]::Move($temporaryPath, $path, $true)
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CodexHostBridge.ps1') -Destination (Join-Path $directory 'Invoke-CodexHostBridge.ps1') -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Read-ZcodeSession.mjs') -Destination (Join-Path $directory 'Read-ZcodeSession.mjs') -Force
+foreach ($companion in @('Invoke-CodexHostBridge.ps1', 'Read-ZcodeSession.mjs')) {
+    $src = Join-Path $PSScriptRoot $companion
+    $dst = Join-Path $directory $companion
+    $srcBytes = [IO.File]::ReadAllBytes($src)
+    $needsCopy = !(Test-Path -LiteralPath $dst)
+    if (!$needsCopy) {
+        $dstBytes = [IO.File]::ReadAllBytes($dst)
+        $needsCopy = ($srcBytes.Length -ne $dstBytes.Length) -or ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash)
+    }
+    if ($needsCopy) {
+        $tmp = Join-Path $directory ($companion + '.' + [guid]::NewGuid().ToString() + '.tmp')
+        [IO.File]::WriteAllBytes($tmp, $srcBytes)
+        [IO.File]::Move($tmp, $dst, $true)
+    }
+}
 [pscustomobject]@{Ready=$true;Workspace='Supplied per request';TokenProtection='Windows DPAPI current user';ContextPath=$path} | ConvertTo-Json -Compress

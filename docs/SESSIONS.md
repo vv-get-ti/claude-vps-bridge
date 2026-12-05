@@ -1,20 +1,20 @@
 # VPS 会话管理
 
-Claude Code 的原生会话保存在 VPS 上。插件提供一个管理入口，可以查看、归档、恢复和永久删除这些会话；可选的 Desktop 扩展在 CodexHost 设置里提供对应的页面。
+Claude Code 的原生会话保存在 VPS 上。插件提供一个管理入口，可以查看、归档、恢复和永久删除这些会话；可选扩展在 CodexHost 的 Desktop 设置、Web 工作区及原生右侧栏提供对应的页面。
 
 流程与 Codex Desktop 管理聊天一致：**会话列表 → 归档（可恢复）→ 在归档列表里恢复或永久删除**。
 
 ## 安装界面扩展（可选）
 
-不装扩展也不影响桥接的任何功能。扩展需要 CodexHost 0.23.0 或更新版本，以及插件 0.16.0 或更新版本。
+不装扩展也不影响桥接的任何功能。扩展 0.3.0（`manifestVersion: 2`）需要 CodexHost 0.24.0 或更新版本（Web/独立桌面壳的原生右侧栏标签页需要 0.35.0 或更新版本），以及插件 0.16.0 或更新版本。
 
 1. 打开 CodexHost Console 的 **扩展** 页，选择从 GitHub 链接安装，填入本仓库 `extension` 目录的链接，例如 `https://github.com/vv-get-ti/claude-vps-bridge/tree/main/extension`；也可以把 `extension` 目录打成 zip 上传。
 2. 安装后在同一页启用 **Claude VPS 会话管理**。启用和更新不需要重启 Desktop。
-3. 打开 Desktop 设置，在左侧「插件设置」中进入 **VPS 会话**。
+3. 打开 Desktop 设置，在左侧「插件设置」中进入 **VPS 会话**；在 Web 或独立桌面壳中，也可在插件工作区或原生右侧栏 **VPS 会话** 标签页打开。
 
 扩展默认在 `<CodexHost 数据目录>/plugins/claude-vps/admin.mjs` 找到插件。插件装在别处时，在扩展设置里填写插件目录。
 
-> 扩展的后端以本机用户权限运行，和其他 Desktop 扩展一样，只启用你信任的代码。
+> 扩展的后端以本机用户权限运行，和其他 CodexHost 扩展一样，只启用你信任的代码。
 
 ## 页面说明
 

@@ -2,25 +2,25 @@
    shapes as the Host session import, connections and extensions pages. The
    fallbacks are the Host defaults, used only outside the settings shell. */
 .cvb{
-  --cvb-text:var(--settings-text,light-dark(#0d0d0d,#ececec));
-  --cvb-muted:var(--settings-muted,light-dark(#676767,#a3a3a3));
-  --cvb-subtle:var(--settings-subtle,light-dark(#8a8a8a,#777777));
-  --cvb-bg:var(--settings-bg,light-dark(#ffffff,#202020));
-  --cvb-panel:var(--settings-panel,light-dark(#ffffff,#232323));
-  --cvb-surface:var(--settings-surface,light-dark(#f6f6f6,#292929));
-  --cvb-inset:var(--settings-inset,light-dark(#f3f3f3,#161616));
-  --cvb-border:var(--settings-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%)));
-  --cvb-divider:var(--settings-divider,light-dark(rgb(13 13 13/7%),rgb(255 255 255/7%)));
+  --cvb-text:var(--settings-text,var(--cx-page-text,light-dark(#0d0d0d,#ececec)));
+  --cvb-muted:var(--settings-muted,var(--cx-page-text-muted,light-dark(#676767,#a3a3a3)));
+  --cvb-subtle:var(--settings-subtle,var(--cx-page-text-muted,light-dark(#8a8a8a,#777777)));
+  --cvb-bg:var(--settings-bg,var(--cx-page-bg,light-dark(#ffffff,#202020)));
+  --cvb-panel:var(--settings-panel,var(--cx-page-surface,light-dark(#ffffff,#232323)));
+  --cvb-surface:var(--settings-surface,var(--cx-page-surface,light-dark(#f6f6f6,#292929)));
+  --cvb-inset:var(--settings-inset,var(--cx-page-bg,light-dark(#f3f3f3,#161616)));
+  --cvb-border:var(--settings-border,var(--cx-page-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%))));
+  --cvb-divider:var(--settings-divider,var(--cx-page-border,light-dark(rgb(13 13 13/7%),rgb(255 255 255/7%))));
   --cvb-hover:var(--settings-hover,light-dark(rgb(13 13 13/5%),rgb(255 255 255/7%)));
   --cvb-active:var(--settings-active,light-dark(rgb(13 13 13/7%),rgb(255 255 255/9%)));
-  --cvb-focus:var(--settings-focus,light-dark(#0b75d1,#66aaf9));
-  --cvb-primary:var(--settings-primary,light-dark(#171717,#f4f4f4));
+  --cvb-focus:var(--settings-focus,var(--cx-page-accent,light-dark(#0b75d1,#66aaf9)));
+  --cvb-primary:var(--settings-primary,var(--cx-page-accent,light-dark(#171717,#f4f4f4)));
   --cvb-primary-hover:var(--settings-primary-hover,light-dark(#2f2f2f,#ffffff));
   --cvb-primary-text:var(--settings-primary-text,light-dark(#ffffff,#171717));
   --cvb-warning:var(--settings-warning,light-dark(#8a5500,#f5c96a));
   --cvb-warning-bg:var(--settings-warning-bg,light-dark(#fff8e6,rgb(245 201 106/8%)));
   --cvb-warning-border:var(--settings-warning-border,light-dark(#ead8a8,rgb(245 201 106/24%)));
-  --cvb-danger:var(--settings-danger,light-dark(#b42318,#f87171));
+  --cvb-danger:var(--settings-danger,var(--cx-page-danger,light-dark(#b42318,#f87171)));
   --cvb-danger-bg:var(--settings-danger-bg,light-dark(#fff1f0,rgb(239 68 68/8%)));
   --cvb-danger-border:var(--settings-danger-border,light-dark(#f3c7c3,rgb(239 68 68/22%)));
   --cvb-success:var(--settings-success,light-dark(#16784a,#4ade80));
@@ -136,24 +136,24 @@
 
 /* Dialog: .settings-account-dialog */
 .cvb-dialog{position:fixed;width:min(420px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto;padding:22px;
-  color:var(--settings-text,light-dark(#0d0d0d,#ececec));font:inherit;font-size:13px;text-align:left;
-  background:var(--settings-surface,light-dark(#f6f6f6,#292929));border:1px solid var(--settings-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%)));border-radius:12px}
+  color:var(--settings-text,var(--cx-page-text,light-dark(#0d0d0d,#ececec)));font:inherit;font-size:13px;text-align:left;
+  background:var(--settings-surface,var(--cx-page-surface,light-dark(#f6f6f6,#292929)));border:1px solid var(--settings-border,var(--cx-page-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%))));border-radius:12px}
 .cvb-dialog:not([open]){display:none}
 .cvb-dialog::backdrop{background:#0005;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 .cvb-dialog h2{margin:0 0 12px;font-size:15px;font-weight:600;line-height:22px}
-.cvb-dialog p{margin:0 0 12px;color:var(--settings-muted,light-dark(#676767,#a3a3a3));font-size:12px;line-height:1.6}
-.cvb-dialog p.cvb-dialog__warn{color:var(--settings-danger,light-dark(#b42318,#f87171))}
-.cvb-dialog__list{max-height:168px;margin:0 0 14px;padding:8px 10px 8px 26px;overflow:auto;color:var(--settings-muted,light-dark(#676767,#a3a3a3));font-size:12px;line-height:20px;
-  background:var(--settings-inset,light-dark(#f3f3f3,#161616));border:1px solid var(--settings-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%)));border-radius:8px}
-.cvb-dialog .cvb-check{display:flex;align-items:flex-start;margin-bottom:4px;color:var(--settings-text,light-dark(#0d0d0d,#ececec));line-height:18px}
+.cvb-dialog p{margin:0 0 12px;color:var(--settings-muted,var(--cx-page-text-muted,light-dark(#676767,#a3a3a3)));font-size:12px;line-height:1.6}
+.cvb-dialog p.cvb-dialog__warn{color:var(--settings-danger,var(--cx-page-danger,light-dark(#b42318,#f87171)))}
+.cvb-dialog__list{max-height:168px;margin:0 0 14px;padding:8px 10px 8px 26px;overflow:auto;color:var(--settings-muted,var(--cx-page-text-muted,light-dark(#676767,#a3a3a3)));font-size:12px;line-height:20px;
+  background:var(--settings-inset,var(--cx-page-bg,light-dark(#f3f3f3,#161616)));border:1px solid var(--settings-border,var(--cx-page-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%))));border-radius:8px}
+.cvb-dialog .cvb-check{display:flex;align-items:flex-start;margin-bottom:4px;color:var(--settings-text,var(--cx-page-text,light-dark(#0d0d0d,#ececec)));line-height:18px}
 .cvb-dialog .cvb-check input{margin-top:2px}
 .cvb-dialog__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 /* Buttons inside the top-layer dialog resolve tokens from the dialog itself. */
-.cvb-dialog{--cvb-text:var(--settings-text,light-dark(#0d0d0d,#ececec));--cvb-panel:var(--settings-panel,light-dark(#ffffff,#232323));
-  --cvb-border:var(--settings-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%)));--cvb-hover:var(--settings-hover,light-dark(rgb(13 13 13/5%),rgb(255 255 255/7%)));
-  --cvb-focus:var(--settings-focus,light-dark(#0b75d1,#66aaf9));--cvb-primary:var(--settings-primary,light-dark(#171717,#f4f4f4));
+.cvb-dialog{--cvb-text:var(--settings-text,var(--cx-page-text,light-dark(#0d0d0d,#ececec)));--cvb-panel:var(--settings-panel,var(--cx-page-surface,light-dark(#ffffff,#232323)));
+  --cvb-border:var(--settings-border,var(--cx-page-border,light-dark(rgb(13 13 13/9%),rgb(255 255 255/9%))));--cvb-hover:var(--settings-hover,light-dark(rgb(13 13 13/5%),rgb(255 255 255/7%)));
+  --cvb-focus:var(--settings-focus,var(--cx-page-accent,light-dark(#0b75d1,#66aaf9)));--cvb-primary:var(--settings-primary,var(--cx-page-accent,light-dark(#171717,#f4f4f4)));
   --cvb-primary-hover:var(--settings-primary-hover,light-dark(#2f2f2f,#ffffff));--cvb-primary-text:var(--settings-primary-text,light-dark(#ffffff,#171717));
-  --cvb-danger:var(--settings-danger,light-dark(#b42318,#f87171));--cvb-danger-bg:var(--settings-danger-bg,light-dark(#fff1f0,rgb(239 68 68/8%)));
+  --cvb-danger:var(--settings-danger,var(--cx-page-danger,light-dark(#b42318,#f87171)));--cvb-danger-bg:var(--settings-danger-bg,light-dark(#fff1f0,rgb(239 68 68/8%)));
   --cvb-danger-border:var(--settings-danger-border,light-dark(#f3c7c3,rgb(239 68 68/22%)))}
 
 @media (max-width:680px){

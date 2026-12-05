@@ -12,7 +12,8 @@ import {referencedMedia} from './runtime/media-input.mjs';
 import {decodeHostInput} from './runtime/input-boundary.mjs';
 import {observeModel} from './runtime/model-observation.mjs';
 import {closeMcpSession,hasMcpSession} from './runtime/mcp-runtime.mjs';
-import {submissionFailure} from './runtime/delivery-outcome.mjs';
+import {submissionFailure,normalizeHarnessError} from './runtime/delivery-outcome.mjs';
+import {normalizeStoredModelRef} from './runtime/model-ref.mjs';
 
 import {getBridgeConfig} from './runtime/bridge-config.mjs';
 import {createBridgePreflight} from './runtime/bridge-preflight.mjs';
@@ -20,7 +21,7 @@ import {SessionChannel,SessionRequests} from './runtime/session-buffer.mjs';
 import {SessionReads} from './runtime/session-reads.mjs';
 import {createSessionImport,rememberNativeBinding} from './runtime/session-admin.mjs';
 import {createClaudeInstallation} from './runtime/claude-installation.mjs';
-const SHARED_READS=new Set(['inspect','snapshot','capabilities','commands-list','background-status']);
+const SHARED_READS=new Set(['inspect','snapshot','cold-snapshot','capabilities','commands-list','background-status']);
 const ID = 'claude-vps';
 // The official adapter catalog lives on the VPS; draft inspection stays local.
 const commandCatalog={commands:[{
@@ -42,10 +43,17 @@ function remap(value, from, to) {
     return [k,k==='harnessId'&&v===from?to:remap(v,from,to)];
   }));
 }
+const WARMUP=Symbol('claude-vps-warmup');
+let processWarmedUp=false;
+export async function warmup(adapter){
+  if(processWarmedUp||typeof adapter?.[WARMUP]!=='function')return;
+  processWarmedUp=true;
+  await adapter[WARMUP]().catch(()=>{});
+}
 export function createHarnessAdapter(context) {
   // Lets diagnose tell whether this Host process runs the installed code.
   void recordLoadedInstall(path.join(RUNTIME,'state')).catch(()=>{});
-  const account={snapshot:null};
+  const account={snapshot:null,accounts:null};
   let current=createConnectionAdapter(context,account),closed=false;
   function active(){
     if(!closed&&current.replaced)current=createConnectionAdapter(context,account);
@@ -53,7 +61,16 @@ export function createHarnessAdapter(context) {
   }
   return {
     harnessId:ID,
+    [WARMUP]:async()=>{
+      const target=active();
+      const ok=await target.warmup();
+      if(!ok&&!closed&&target===current&&target.canResetAfterWarmup()){
+        await target.adapter.close().catch(()=>{});
+        if(!closed&&target===current)current=createConnectionAdapter(context,account);
+      }
+    },
     commandCatalog,
+    normalizeStoredModelRef,
     sessionImport:createSessionImport({getConfig:getBridgeConfig,state:STATE,projectInfo:cwd=>projectInfo(cwd,{readOnly:true})}),
     installation:createClaudeInstallation(getBridgeConfig),
     async inspect(input){
@@ -66,19 +83,30 @@ export function createHarnessAdapter(context) {
       }
       return result;
     },
+    async readSnapshot(input){
+      const connection=active();
+      const result=await connection.adapter.readSnapshot(input);
+      if(!result?.ok&&result?.error?.code==='unavailable'&&connection.replaced&&!closed){
+        return active().adapter.readSnapshot(input);
+      }
+      return result;
+    },
     open:(...args)=>active().adapter.open(...args),
-    inspectAccount:()=>active().adapter.inspectAccount(),
+    inspectAccount:input=>active().adapter.inspectAccount(input),
+    inspectAccounts:input=>active().adapter.inspectAccounts(input),
     credits:()=>current.adapter.credits(),
     refreshCredits:()=>active().adapter.refreshCredits(),
+    balance:()=>current.adapter.balance(),
+    refreshBalance:()=>active().adapter.refreshBalance(),
     close(){closed=true;return current.adapter.close();},
   };
 }
 
 function createConnectionAdapter(context,account) {
-  let accountPending=null,accountRefreshAfter=0;
-  const channels=new Map(), localBindings=new Map();
+  let accountPending=null,accountsPending=null,accountRefreshAfter=0,inspectCache=null,exportedContextKey=null,exportPending=null;
+  const channels=new Map(), localBindings=new Map(), prewarmChannels=new Set();
   const reads=new SessionReads((...args)=>transport.rpc(...args));
-  const controlActions=new Set(['bind','turn','prepare-turn','prepare-steer','events','history-events','cancel-jobs','environment','permission','capability-context','attachments','lifecycle','preflight','media-export','mcp']);
+  const controlActions=new Set(['bind','prepare-open','activate-open','finish-turn','turn','prepare-turn','prepare-steer','events','history-events','cancel-jobs','environment','permission','capability-context','attachments','lifecycle','preflight','media-export','mcp']);
   const toolActions=new Set(['status','info','capability','context','read','list','search','write','edit','artifact','run','job','jobs','agent','media-export','batch','isolation']);
   const timing=value=>{try{context.onBridgeTiming?.(value);}catch{}};
   function invalidateBackground(binding){binding.backgroundCheckedAt=0;binding.backgroundRevision=(binding.backgroundRevision??0)+1;}
@@ -129,7 +157,7 @@ function createConnectionAdapter(context,account) {
     }catch(error){await transport.reply({controlId:frame.controlId,error:error.message}).catch(()=>{});}
     finally{if(binding){invalidateBackground(binding);binding.localOperations--;}}
   }
-  const errorResult = message => ({ok:false,error:{code:'unavailable',message,retryable:true}});
+  const errorResult = (message,code='unavailable') => ({ok:false,error:{...normalizeHarnessError({code,message,retryable:true}),retryable:true}});
   function failed(message) {
     const text='与 VPS 的连接中断，多次重连仍未成功（'+message+'）。网络恢复后重新打开此会话即可继续，VPS 上的对话记录不会丢失。';
     turnNotice(text);
@@ -155,8 +183,10 @@ function createConnectionAdapter(context,account) {
         if(binding&&output?.kind==='event'){
           invalidateBackground(binding);
           const event=output.event;
-          if(event.type==='turn.started'){binding.activeTurn=event.turnId;binding.modelObservation=null;}
+          if(event.type==='turn.autonomous.started'){binding.hasActivity=true;binding.activeTurn=event.turnId;}
+          if(event.type==='turn.started'){binding.hasActivity=true;binding.activeTurn=event.turnId;binding.modelObservation=null;}
           if(event.type==='turn.completed')binding.activeTurn=null;
+          if(event.type==='session.accountCredits.changed'){accountRefreshAfter=0;}
           if(event.type==='session.state.changed'){
             binding.nativeState=event.state;
           }
@@ -167,7 +197,7 @@ function createConnectionAdapter(context,account) {
     },
     onState(state){if(state.route)void recordRouteState(path.join(RUNTIME,'state'),state).catch(()=>{});
       if(state.heartbeat)return;
-      if(['connecting','reconnecting','idle-restoring','unavailable'].includes(state.state)){preflight.invalidate();for(const binding of localBindings.values())invalidateBackground(binding);}timing({phase:'transport-state',...state});linkNotice(state);if(state.state==='unavailable')failed(state.message);}
+      if(['connecting','reconnecting','idle-restoring','unavailable'].includes(state.state)){inspectCache=null;preflight.invalidate();for(const binding of localBindings.values())invalidateBackground(binding);}timing({phase:'transport-state',...state});linkNotice(state);if(state.state==='unavailable')failed(state.message);}
   });
   const config=getBridgeConfig();
   const preflight=createBridgePreflight({
@@ -184,24 +214,136 @@ function createConnectionAdapter(context,account) {
     if(accountPending)return accountPending;
     if(!force&&Date.now()<accountRefreshAfter)return account.snapshot;
     accountPending=(async()=>{
-      try{const value=await rpc('account',{},11000);if(value!==null&&typeof value==='object'){account.snapshot=value;accountRefreshAfter=Date.now()+60000;return value;}accountRefreshAfter=Date.now()+15000;return null;}
+      try{const value=await rpc('account',force?{refresh:true}:{},11000);if(value!==null&&typeof value==='object'){account.snapshot=value;accountRefreshAfter=Date.now()+60000;return value;}accountRefreshAfter=Date.now()+15000;return null;}
       catch{accountRefreshAfter=Date.now()+15000;return null;}
       finally{accountPending=null;}
     })();
     return accountPending;
   }
-  const adapter={
-    harnessId:ID,
-    // Host discovers this optional method to populate its native account panel.
-    // Account inspection is independent of a workspace, model turn and tunnel probe.
-    async inspectAccount(){return readAccount(true);},
-    // The composer ring reads these separate optional APIs synchronously.
-    // Keep the last observed quota while refreshing, including across resets.
-    // Only an account object replaces it. Null and failures preserve the snapshot.
-    credits(){return account.snapshot?.credits??null;},
-    async refreshCredits(){await readAccount();return adapter.credits();},
-    async inspect(input={}){try{return await rpc('inspect',{refresh:input.refresh,purpose:input.purpose},undefined,input.signal);}catch(error){return {status:'unavailable',error:errorResult(error.message).error};}},
-    async open(input,options){
+  async function readAccounts(force=false){
+    if(accountsPending)return accountsPending;
+    if(!force&&Date.now()<accountRefreshAfter&&Array.isArray(account.accounts))return account.accounts;
+    accountsPending=(async()=>{
+      try{
+        const values=await rpc('accounts',force?{refresh:true}:{},11000);
+        if(Array.isArray(values)){
+          const list=values.filter(v=>v!==null&&typeof v==='object');
+          account.accounts=list;
+          if(list.length){account.snapshot=list[0];accountRefreshAfter=Date.now()+60000;}
+          else{accountRefreshAfter=Date.now()+15000;}
+          return list;
+        }
+      }catch(error){
+        if(!String(error?.message??'').includes('Unsupported bridge operation')){
+          accountRefreshAfter=Date.now()+15000;
+          return [];
+        }
+      }
+      const single=await readAccount(force);
+      const fallback=single?[single]:[];
+      account.accounts=fallback;
+      return fallback;
+    })().finally(()=>{accountsPending=null;});
+    return accountsPending;
+  }
+  async function openPrewarmSession(input,options){
+    (options?.signal??input.signal)?.throwIfAborted();
+    if(!path.win32.isAbsolute(input.cwd)||!(await stat(input.cwd)).isDirectory())throw new Error('Select an existing local Windows project');
+    let faultHandler=reason=>lazyChannel.fault(reason);
+    const lazyChannel=new SessionChannel(reason=>faultHandler(reason));
+    prewarmChannels.add(lazyChannel);
+    const prewarmAbort=new AbortController();
+    let closed=false,closePromise=null,realSession=null,materializing=null;
+    const state={
+      ...(input.model?{effectiveModel:input.model}:{}),
+      ...(input.thinkingOptionId?{effectiveThinkingOptionId:input.thinkingOptionId}:{}),
+      ...(input.permissionModeId?{effectivePermissionModeId:input.permissionModeId}:{}),
+    };
+    const defaultCapabilities={
+      configuration:{selectModel:true,selectThinkingOption:true,selectPermissionMode:true,permissionModeScope:'live'},
+      history:{fork:true,forkAcrossCwd:false,rollbackLastTurn:false},
+      subagents:{observe:true,readTranscript:false},
+      persistentPlan:true,
+    };
+    async function materialize(){
+      if(closed||lazyChannel.ended)return {ok:false,error:normalizeHarnessError({code:'invalidState',message:'Prewarm session is closed',retryable:false})};
+      if(realSession)return {ok:true,value:realSession};
+      if(!materializing){
+        materializing=(async()=>{
+          const {prewarm:_,...realInput}=input;
+          const opened=await openRealSession({
+            ...realInput,
+            ...(state.effectiveModel?{model:state.effectiveModel}:{}),
+            ...(state.effectiveThinkingOptionId?{thinkingOptionId:state.effectiveThinkingOptionId}:{}),
+            ...(state.effectivePermissionModeId?{permissionModeId:state.effectivePermissionModeId}:{}),
+          },{signal:prewarmAbort.signal},{externalChannel:lazyChannel,onFaultBind:fn=>{faultHandler=fn;}});
+          if(!opened.ok){
+            if(lazyChannel.ended)prewarmChannels.delete(lazyChannel);
+            return opened;
+          }
+          prewarmChannels.delete(lazyChannel);
+          realSession=opened.value;
+          lazySession.nativeWriterRef=realSession.nativeWriterRef;
+          lazySession.workspace=realSession.workspace;
+          lazySession.remoteCwd=realSession.remoteCwd;
+          if(closed){
+            // close() awaits materializing and performs the single authoritative close().
+            return {ok:false,error:normalizeHarnessError({code:'invalidState',message:'Prewarm session is closed',retryable:false})};
+          }
+          if(realSession.initialState)lazyChannel.push({kind:'event',event:{type:'session.state.changed',state:realSession.initialState}});
+          if(realSession.initialUsage)lazyChannel.push({kind:'event',event:{type:'session.usage.changed',usage:realSession.initialUsage}});
+          return {ok:true,value:realSession};
+        })().finally(()=>{materializing=null;});
+      }
+      return materializing;
+    }
+    const lazySession={
+      harnessId:ID,
+      get capabilities(){return realSession?realSession.capabilities:defaultCapabilities;},
+      initialState:{...state},
+      nativeWriterRef:undefined,
+      initialUsage:null,
+      outputs:lazyChannel,
+      hasBackgroundWork:()=>Boolean(materializing)||(realSession?realSession.hasBackgroundWork():false),
+      stopBackgroundWork:()=>realSession?realSession.stopBackgroundWork():Promise.resolve({ok:true,value:undefined}),
+      commands:{
+        staticCatalog:commandCatalog,
+        list:options=>realSession?realSession.commands.list(options):Promise.resolve({ok:true,value:commandCatalog}),
+        async execute(command,options){
+          const ready=await materialize();
+          if(!ready.ok)return ready;
+          return ready.value.commands.execute(command,options);
+        },
+      },
+      readCapabilities:options=>realSession?realSession.readCapabilities(options):Promise.resolve(defaultCapabilities),
+      async execute(command,options){
+        if(!realSession&&!materializing&&!closed){
+          if(command.type==='model.select'){state.effectiveModel=command.model;lazyChannel.push({kind:'event',event:{type:'session.state.changed',state:{...state}}});return {ok:true,value:{completed:true}};}
+          if(command.type==='thinking.select'){state.effectiveThinkingOptionId=command.thinkingOptionId;lazyChannel.push({kind:'event',event:{type:'session.state.changed',state:{...state}}});return {ok:true,value:{completed:true}};}
+          if(command.type==='permissionMode.select'){state.effectivePermissionModeId=command.permissionModeId;lazyChannel.push({kind:'event',event:{type:'session.state.changed',state:{...state}}});return {ok:true,value:{completed:true}};}
+        }
+        const ready=await materialize();
+        if(!ready.ok)return ready;
+        return ready.value.execute(command,options);
+      },
+      readSnapshot:options=>realSession?realSession.readSnapshot(options):Promise.resolve({ok:true,value:{turns:[],state:{...state},persistentPlan:true}}),
+      async refreshUsage(){if(realSession)await realSession.refreshUsage();},
+      close(){
+        if(closePromise)return closePromise;
+        closed=true;
+        prewarmAbort.abort();
+        closePromise=(async()=>{
+          if(materializing)await materializing;
+          if(realSession){await realSession.close();}
+          else{prewarmChannels.delete(lazyChannel);lazyChannel.end();}
+        })();
+        closePromise.catch(()=>{closePromise=null;});
+        return closePromise;
+      },
+    };
+    return {ok:true,value:lazySession};
+  }
+  async function openRealSession(input,options,{externalChannel,onFaultBind}={}){
       let sessionId, channel;
       try{
         (options?.signal??input.signal)?.throwIfAborted();
@@ -211,15 +353,32 @@ function createConnectionAdapter(context,account) {
         const parent=input.environment?.CODEXHOST_THREAD_ID || input.environment?.CODEX_THREAD_ID;
         const env={...process.env,...context.environment,...input.environment};
         if(parent && env.CODEXHOST_RUNTIME_ENDPOINT && env.CODEXHOST_RUNTIME_TOKEN){
-          await exec(getBridgeConfig().pwshExecutable,['-NoLogo','-NoProfile','-File',EXPORT],{env:{...env,CODEX_THREAD_ID:parent},windowsHide:true,timeout:15000});
+          const liveConfig=getBridgeConfig();
+          const exportKey=env.CODEXHOST_RUNTIME_ENDPOINT+'\0'+env.CODEXHOST_RUNTIME_TOKEN+'\0'+(liveConfig.hostRoot??'');
+          const ctxDir=path.join(RUNTIME,'runtime-context');
+          const requiredFiles=['session.json','Invoke-CodexHostBridge.ps1','Read-ZcodeSession.mjs'];
+          const allPresent=exportedContextKey===exportKey&&(await Promise.all(requiredFiles.map(name=>stat(path.join(ctxDir,name)).then(s=>s.isFile(),()=>false)))).every(Boolean);
+          if(!allPresent){
+            if(!exportPending||exportPending.key!==exportKey){
+              const job=exec(liveConfig.pwshExecutable,['-NoLogo','-NoProfile','-File',EXPORT],{env:{...env,CODEX_THREAD_ID:parent},windowsHide:true,timeout:15000})
+                .then(()=>{exportedContextKey=exportKey;})
+                .finally(()=>{if(exportPending?.promise===job)exportPending=null;});
+              exportPending={key:exportKey,promise:job};
+            }
+            await exportPending.promise;
+          }
         }
-        sessionId=randomUUID();channel=new SessionChannel(reason=>faultSession(sessionId,reason)); channels.set(sessionId,channel);
-        const {environment,signal,...safeInput}=input;
+        sessionId=randomUUID();
+        if(externalChannel){channel=externalChannel;onFaultBind?.(reason=>faultSession(sessionId,reason));}
+        else channel=new SessionChannel(reason=>faultSession(sessionId,reason));
+        channels.set(sessionId,channel);
+        const {environment,signal,prewarm:_,...safeInput}=input;
         const workspace=await projectInfo(input.cwd);
-        localBindings.set(sessionId,{cwd:workspace.cwd,projectId:workspace.projectId,parentThread:parent,requests:new SessionRequests(),readLifetime:new AbortController()});
-        const opened=await rpc('open',{sessionId,input:safeInput,localCwd:input.cwd,parentThread:parent,workspace,localFeatures:['prepare-turn'],localControl:health.capabilities.includes('duplex-control'),localTools:health.capabilities.includes('duplex-tools')},input.kind==='fork'?180000:60000,options?.signal??signal);
+        localBindings.set(sessionId,{cwd:workspace.cwd,projectId:workspace.projectId,parentThread:parent,requests:new SessionRequests(),readLifetime:new AbortController(),hasActivity:false});
+        const opened=await rpc('open',{sessionId,input:safeInput,localCwd:input.cwd,parentThread:parent,workspace,localFeatures:['prepare-turn','batch-controls'],localControl:health.capabilities.includes('duplex-control'),localTools:health.capabilities.includes('duplex-tools')},input.kind==='fork'?180000:60000,options?.signal??signal);
         if(!opened.ok){channel.end();channels.delete(sessionId);localBindings.delete(sessionId);return opened;}
         const metadata=opened.value;
+        reads.forgetCold(workspace.projectId,metadata.nativeWriterRef?.nativeSessionId??metadata.initialState?.nativeRef?.nativeSessionId);
         if(parent)await rememberNativeBinding(STATE,metadata.nativeWriterRef?.nativeSessionId,parent,workspace.projectId)
           .catch(()=>timing({phase:'native-binding',status:'save-failed'}));
         const binding=localBindings.get(sessionId);binding.nativeState??=metadata.initialState;
@@ -227,17 +386,32 @@ function createConnectionAdapter(context,account) {
         function hasBackgroundWork(){
           if(binding.remoteClosed)return false;
           if(binding.closing||binding.faulted||binding.activeTurn||binding.submitting||binding.localOperations||binding.needsRebind||hasMcpSession(sessionId))return true;
+          if(!binding.hasActivity)return false;
           if(binding.backgroundCheckedAt&&performance.now()-binding.backgroundCheckedAt<5000)return binding.backgroundBusy!==false;
           // Host's predicate is synchronous. Refresh only when it asks, never
           // poll every idle chat in the background or let a Promise mean false.
           if(!binding.backgroundCheck){
             const epoch=transport.epoch,revision=binding.backgroundRevision;
-            binding.backgroundCheck=Promise.all([rpc('background-status',{sessionId},5000),workspaceHasBackgroundWork(workspace)])
+            binding.backgroundCheck=Promise.all([rpc('background-status',{sessionId},5000),workspaceHasBackgroundWork(workspace,sessionId)])
               .then(([remote,local])=>{binding.backgroundBusy=remote?.busy!==false||local!==false;if(epoch===transport.epoch&&revision===binding.backgroundRevision)binding.backgroundCheckedAt=performance.now();})
               .catch(()=>{binding.backgroundBusy=true;binding.backgroundCheckedAt=performance.now();})
               .finally(()=>{binding.backgroundCheck=null;});
           }
           return true;
+        }
+        function stopBackgroundWork(){
+          return (async()=>{
+            try{
+              if(binding.remoteClosed)return {ok:true,value:undefined};
+              if(binding.faulted)return {ok:false,error:normalizeHarnessError({code:'invalidState',message:binding.faulted,retryable:false})};
+              await ensureSession();
+              const result=await rpc('stop-background',{sessionId},30000);
+              invalidateBackground(binding);
+              return result;
+            }catch(error){
+              return {ok:false,error:{...normalizeHarnessError(error),retryable:true}};
+            }
+          })();
         }
         function closeSession(){
           if(binding.closePromise)return binding.closePromise;
@@ -267,7 +441,7 @@ function createConnectionAdapter(context,account) {
           if(!binding.rebinding)binding.rebinding=(async()=>{
             const nativeRef=remap(binding.nativeState?.nativeRef??metadata.nativeWriterRef,'claude-code',ID);
             if(!nativeRef)throw new Error('The previous native session identity is unknown; no replacement conversation was created');
-            const restored=await rpc('open',{sessionId,rebind:true,input:{kind:'resume',cwd:input.cwd,nativeRef,model:binding.nativeState?.effectiveModel??input.model,thinkingOptionId:binding.nativeState?.effectiveThinkingOptionId??input.thinkingOptionId,permissionModeId:binding.nativeState?.effectivePermissionModeId??input.permissionModeId},localCwd:input.cwd,parentThread:binding.parentThread,workspace,localFeatures:['prepare-turn'],localControl:true,localTools:true});
+            const restored=await rpc('open',{sessionId,rebind:true,input:{kind:'resume',cwd:input.cwd,nativeRef,model:binding.nativeState?.effectiveModel??input.model,thinkingOptionId:binding.nativeState?.effectiveThinkingOptionId??input.thinkingOptionId,permissionModeId:binding.nativeState?.effectivePermissionModeId??input.permissionModeId},localCwd:input.cwd,parentThread:binding.parentThread,workspace,localFeatures:['prepare-turn','batch-controls'],localControl:true,localTools:true});
             if(!restored.ok)throw new Error(restored.error.message);binding.capabilities=restored.value.capabilities;if(restored.value.initialUsage)channel.push({kind:'event',event:{type:'session.usage.changed',usage:restored.value.initialUsage}});binding.needsRebind=false;timing({phase:'native-session-restored',nativeSessionId:nativeRef.nativeSessionId});
           })().finally(()=>{binding.rebinding=null;});
           return binding.rebinding;
@@ -290,7 +464,9 @@ function createConnectionAdapter(context,account) {
           nativeWriterRef:metadata.nativeWriterRef, initialUsage:metadata.initialUsage, outputs:channel,
           workspace:metadata.workspace,remoteCwd:metadata.remoteCwd,
           hasBackgroundWork,
+          stopBackgroundWork,
           commands:{
+            staticCatalog:commandCatalog,
             async list(options){try{return await sessionRead('commands-list',options?.signal);}catch(e){return errorResult(e.message);}},
             execute(command,options){
               const task=(async()=>{
@@ -298,7 +474,7 @@ function createConnectionAdapter(context,account) {
                 try{
                   options?.signal?.throwIfAborted();
                   if(binding.faulted)throw new Error(binding.faulted);
-                  await ensureSession();submitted=true;
+                  await ensureSession();binding.hasActivity=true;submitted=true;
                   return await rpc('commands-execute',{sessionId,command},undefined,options?.signal);
                 }catch(error){return submissionFailure(error,{submitted});}
               })();
@@ -319,6 +495,7 @@ function createConnectionAdapter(context,account) {
                 if(command.type==='turn.steer'&&binding.activeTurn!==command.turnId)throw Error('追加指令目标不是当前活动轮次；未提交。');
                 await ensureSession();
                 const attachments=['turn.start','turn.steer'].includes(command.type)?{attachments:referencedMedia(command.input)}:{};
+                if(['turn.start','turn.steer'].includes(command.type))binding.hasActivity=true;
                 binding.submitting=(binding.submitting??0)+1;submitting=true;
                 return await rpc('execute',{sessionId,command,...attachments},['turn.start','turn.steer'].includes(command.type)?180000:60000,options?.signal);
               }catch(error){return submissionFailure(error,{submitted:submitting});}
@@ -343,13 +520,70 @@ function createConnectionAdapter(context,account) {
           // Keep the binding until remote cleanup is confirmed. Existing local
           // hooks may still need to return after an open RPC times out.
         }
-        return {...errorResult(e.message),error:{...errorResult(e.message).error,retryable:false}};
+        return {ok:false,error:{...normalizeHarnessError(e),retryable:false}};
+      }
+  }
+  const adapter={
+    harnessId:ID,
+    // Host discovers these optional methods to populate its native account panel.
+    // Account inspection is independent of a workspace, model turn and tunnel probe.
+    async inspectAccount(input){return readAccount(input?.refresh!==false);},
+    async inspectAccounts(input){return readAccounts(input?.refresh===true);},
+    // The composer ring reads these separate optional APIs synchronously.
+    // Keep the last observed quota while refreshing, including across resets.
+    // Only an account object replaces it. Null and failures preserve the snapshot.
+    credits(){return account.snapshot?.credits??null;},
+    async refreshCredits(){await readAccount();return adapter.credits();},
+    balance(){return account.snapshot?.credits?null:(account.snapshot?.balance??null);},
+    async refreshBalance(){if(adapter.credits()!==null)return null;await readAccount();return adapter.balance();},
+    async inspect(input={}){
+      try{
+        input.signal?.throwIfAborted();
+        const useCache=!input.refresh&&input.purpose!=='availability';
+        if(useCache&&inspectCache&&inspectCache.epoch===transport.epoch&&Date.now()<inspectCache.until){
+          return inspectCache.value;
+        }
+        const result=await rpc('inspect',{refresh:input.refresh,purpose:input.purpose},undefined,input.signal);
+        if(input.purpose!=='availability'){
+          if(result?.status==='ready'&&transport.epoch)inspectCache={epoch:transport.epoch,until:Date.now()+30000,value:result};
+          else inspectCache=null;
+        }
+        return result;
+      }catch(error){
+        if(!input.signal?.aborted&&input.purpose!=='availability')inspectCache=null;
+        return {status:'unavailable',error:errorResult(error?.message||'Bridge inspection unavailable').error};
       }
     },
-    async close(){for(const [id,binding] of localBindings){binding.readLifetime.abort();closeMcpSession(id);}reads.close();await transport.close();for(const c of channels.values())c.end();},
+    async readSnapshot(input){
+      try{
+        if(!input?.nativeRef||input.nativeRef.harnessId!==ID||typeof input.nativeRef.nativeSessionId!=='string'||!input.nativeRef.nativeSessionId.trim()){
+          return {ok:false,error:{code:'invalidRequest',message:'Claude Code Native Session reference is invalid',retryable:false}};
+        }
+        if(typeof input.cwd!=='string'||!path.win32.isAbsolute(input.cwd)||!(await stat(input.cwd).catch(()=>null))?.isDirectory()){
+          return {ok:false,error:{code:'sessionNotFound',message:'Selected local Windows project directory is unavailable',retryable:false}};
+        }
+        const workspace=await projectInfo(input.cwd,{readOnly:true});
+        return await rpc('cold-snapshot',{nativeRef:input.nativeRef,workspace},60000);
+      }catch(error){
+        if(String(error?.message??'').includes('Unsupported bridge operation')){
+          return {ok:false,error:{code:'unsupported',message:'Remote bridge does not support stateless history reads',retryable:false}};
+        }
+        return {ok:false,error:{...normalizeHarnessError(error),retryable:true}};
+      }
+    },
+    async open(input,options){
+      if(input?.kind==='create'&&input?.prewarm===true){
+        try{return await openPrewarmSession(input,options);}
+        catch(e){return {ok:false,error:{...normalizeHarnessError(e),retryable:false}};}
+      }
+      return openRealSession(input,options);
+    },
+    async close(){inspectCache=null;for(const [id,binding] of localBindings){binding.readLifetime.abort();closeMcpSession(id);}reads.close();await transport.close();for(const c of channels.values())c.end();for(const c of prewarmChannels)c.end();prewarmChannels.clear();},
   };
   return {
     adapter,
+    warmup:()=>preflight.health().then(()=>true,()=>false),
+    canResetAfterWarmup:()=>localBindings.size===0&&Boolean(transport.fatalError)&&transport.fatalError?.code!=='BRIDGE_PROTOCOL_INCOMPATIBLE',
     get replaced(){return Boolean(transport.epoch)&&transport.fatalError?.code==='REMOTE_RELAY_REPLACED';},
   };
 }

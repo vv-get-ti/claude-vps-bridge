@@ -6,8 +6,8 @@ import {BRIDGE_PROTOCOL} from '../bridge-protocol.mjs';
 import {deliveryError} from './delivery-outcome.mjs';
 import {FlowReceiver,FlowSender,flowLimits,JsonWriter,readJsonLines,jsonFrame,transportError,MAX_QUEUE_BYTES} from '../transport-streams.mjs';
 
-const RECOVERABLE_READS=new Set(['inspect','snapshot']);
-const SAFE_DURING_READ_RECOVERY=new Set(['inspect','snapshot','health','background-status','capabilities','account','usage']);
+const RECOVERABLE_READS=new Set(['inspect','snapshot','cold-snapshot']);
+const SAFE_DURING_READ_RECOVERY=new Set(['inspect','snapshot','cold-snapshot','health','background-status','capabilities','account','accounts','usage']);
 const unknownIngress=()=>({kind:'unknown',process:null});
 const fatal=(code,message)=>Object.assign(deliveryError(code,message,'unknown'),{fatal:true});
 

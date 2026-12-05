@@ -18,6 +18,9 @@ export class SessionReads {
     const entry=this.cache.get(sessionId);
     if(entry){this.bytes-=entry.bytes.length;this.cache.delete(sessionId);}
   }
+  forgetCold(projectId,nativeSessionId) {
+    if(projectId&&nativeSessionId)this.forget('cold:'+projectId+':'+nativeSessionId);
+  }
   remember(sessionId,result,tag,bytes) {
     this.forget(sessionId);
     if(bytes.length>this.maxBytes||!this.maxEntries)return;
@@ -33,16 +36,16 @@ export class SessionReads {
     this.cache.set(sessionId,{bytes,condition,pins:0});
     this.bytes+=bytes.length;
   }
-  async snapshot(params,timeout,signal) {
-    const {sessionId}=params;
-    const previous=this.cache.get(sessionId);
+  async snapshot(method,params,timeout,signal) {
+    const cacheKey=method==='cold-snapshot'?'cold:'+params.workspace?.projectId+':'+params.nativeRef?.nativeSessionId:params.sessionId;
+    const previous=cacheKey?this.cache.get(cacheKey):undefined;
     if(previous){
       previous.pins++;
-      this.cache.delete(sessionId);
-      this.cache.set(sessionId,previous);
+      this.cache.delete(cacheKey);
+      this.cache.set(cacheKey,previous);
     }
     try{
-      const wire=await this.rpc('snapshot',{...params,conditionalSnapshot:previous?.condition??{}},timeout,signal);
+      const wire=await this.rpc(method,{...params,conditionalSnapshot:previous?.condition??{}},timeout,signal);
       signal.throwIfAborted();
       // A protocol-2 worker (and an unsuccessful read) returns the original
       // HarnessResult. Only the negotiated envelope is a cache response.
@@ -60,7 +63,7 @@ export class SessionReads {
       }else if(encoding!=='full')throw new Error('Unknown snapshot encoding');
       const bytes=Buffer.from(JSON.stringify(result));
       if(digest(bytes)!==tag)throw new Error('Snapshot digest mismatch');
-      this.remember(sessionId,result,tag,bytes);
+      if(cacheKey)this.remember(cacheKey,result,tag,bytes);
       return result;
     }finally{if(previous)previous.pins--;}
   }
@@ -72,7 +75,7 @@ export class SessionReads {
       const controller=new AbortController();
       entry={controller,sessionId:params.sessionId,waiters:new Set()};
       this.pending.set(key,entry);
-      const read=method==='snapshot'?this.snapshot(params,timeout,controller.signal):this.rpc(method,params,timeout,controller.signal);
+      const read=(method==='snapshot'||method==='cold-snapshot')?this.snapshot(method,params,timeout,controller.signal):this.rpc(method,params,timeout,controller.signal);
       const finish=(error,value)=>{
         if(this.pending.get(key)===entry)this.pending.delete(key);
         for(const waiter of entry.waiters)waiter(error,value);

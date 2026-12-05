@@ -15,6 +15,6 @@
     "storage.clean": {"items":"storageItems"},
     "relays.list": {},
     "claude.status": {},
-    "claude.update": {}
+    "claude.update": {"confirmedVersion?":"version"}
   }
 }

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { prepareWorkspace } from './workspace-map.mjs';
+import { prepareWorkspace, resolveWorkspace } from './workspace-map.mjs';
 import {checkForkSource,inheritMedia,pairForkTurns} from './fork-state.mjs';
 import {createToolBridge} from './tool-bridge.mjs';
 import {contextUpdate} from './context-delta.mjs';
@@ -35,16 +35,24 @@ const limitedCapabilities = c => ({ ...c, history: { fork: c.history?.fork===tru
 const bindings = new Map();
 const leaseWorker=await openSessionLease({kind:'worker',pid:process.pid},()=>void closeStream(2));
 let accountInspection=null;
-async function inspectAccount(){
+async function inspectAccounts(params){
   if(accountInspection)return accountInspection;
   accountInspection=(async()=>{
     try{
-      const value=await adapter.inspectAccount?.();
-      if(value!==null&&typeof value==='object')return value;
-      return null;
+      const input=params?.refresh?{refresh:true}:undefined;
+      if(typeof adapter.inspectAccounts==='function'){
+        const values=await (input?adapter.inspectAccounts(input):adapter.inspectAccounts());
+        return Array.isArray(values)?values.filter(v=>v!==null&&typeof v==='object'):[];
+      }
+      const value=await (input?adapter.inspectAccount?.(input):adapter.inspectAccount?.());
+      return value!==null&&typeof value==='object'?[value]:[];
     }finally{accountInspection=null;}
   })();
   return accountInspection;
+}
+async function inspectAccount(params){
+  const list=await inspectAccounts(params);
+  return list[0]??null;
 }
 async function cacheUsage(binding,usage){
   const previous=binding.promptCache;
@@ -134,13 +142,19 @@ async function localMedia(binding,file){
 async function withTurnMedia(binding,command,context,attachments=[]){
   if(attachments.length)await localControl(binding,'attachments',{paths:attachments});
   const images=new Map();
-  for(const file of attachments){
-    let media;
-    try{media=await localMedia(binding,file);}
-    catch(error){
-      send({timing:{phase:'attachment-cache',status:'unavailable',code:error.code??'UNKNOWN'}});
-      media={source:file,files:[],note:'The attachment could not be cached. Its original path remains on Windows; use Windows workspace tools if access is needed.'};
+  const fetched=new Array(attachments.length);
+  let nextAttachment=0;
+  await Promise.all(Array.from({length:Math.min(3,attachments.length)},async()=>{
+    while(nextAttachment<attachments.length){
+      const idx=nextAttachment++,file=attachments[idx];
+      try{fetched[idx]=await localMedia(binding,file);}
+      catch(error){
+        send({timing:{phase:'attachment-cache',status:'unavailable',code:error.code??'UNKNOWN'}});
+        fetched[idx]={source:file,files:[],note:'The attachment could not be cached. Its original path remains on Windows; use Windows workspace tools if access is needed.'};
+      }
     }
+  }));
+  for(let media of fetched){
     const cached=media.kind==='image'&&media.files?.[0];
     // The native list uses single lines and a colon-space path separator.
     if(nativeImageInput&&cached&&path.isAbsolute(cached.path)&&!/[\x00-\x1f\x7f]|: /.test(cached.path)){
@@ -191,12 +205,31 @@ async function presentation(sessionId, output) {
   // answer. Trailing bridge text would demote Claude's answer, so only facts
   // the user must act on are added here.
   if(binding.cancelResult){const cancelled=await binding.cancelResult;delete binding.cancelResult;const stopped=cancelled.ok?cancelled.jobs.filter(j=>j.status==='cancelled').length:0;const text=!cancelled.ok?'本机任务可能仍在运行：'+cancelled.error:stopped?'已停止 '+stopped+' 个本机任务。':'';if(text)emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-cancel-'+event.turnId,phase:'commentary',text},outcome:{status:'succeeded'}}]);}
-  try{await localControl(binding,'lifecycle',{event:'Stop',payload:{stop_hook_active:false}});}catch(error){emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-stop-hook-'+event.turnId,phase:'commentary',text:'本机 Stop hook 出错：'+error.message},outcome:{status:'succeeded'}}]);}
   const file=event.nativeTurnRef?presentationFile(binding,event.nativeTurnRef):null;
   const extra={source:{localCwd:binding.localCwd,projectId:binding.projectId,sessionId:binding.sessionId,parentThread:binding.parentThread,remoteCwd:binding.remoteCwd,duplexControl:false,turnId:event.turnId},pending:true,items:[],displayedText:binding.displayedText??''};delete binding.displayedText;
+  let records;
+  if(binding.batchControls){
+    try{
+      if(file)await saveJson(file,extra);
+      const finished=await localControl(binding,'finish-turn',{turnId:event.turnId,payload:{stop_hook_active:false}});
+      if(finished.stopError)emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-stop-hook-'+event.turnId,phase:'commentary',text:'本机 Stop hook 出错：'+finished.stopError},outcome:{status:'succeeded'}}]);
+      records=finished.items;
+    }catch(error){
+      emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-presentation-warning-'+event.turnId,phase:'commentary',text:'文件改动卡片未能同步：'+error.message+(file?'。重新打开会话后会补上。':'。')},outcome:{status:'succeeded'}}]);
+      return;
+    }
+  }else{
+    try{await localControl(binding,'lifecycle',{event:'Stop',payload:{stop_hook_active:false}});}catch(error){emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-stop-hook-'+event.turnId,phase:'commentary',text:'本机 Stop hook 出错：'+error.message},outcome:{status:'succeeded'}}]);}
+    try{
+      if(file)await saveJson(file,extra);
+      records=await localControl(binding,'events',{turnId:event.turnId});
+    }catch(error){
+      emitItems(sessionId,event.turnId,[{item:{type:'agentMessage',itemId:'windows-presentation-warning-'+event.turnId,phase:'commentary',text:'文件改动卡片未能同步：'+error.message+(file?'。重新打开会话后会补上。':'。')},outcome:{status:'succeeded'}}]);
+      return;
+    }
+  }
   try{
-    if(file)await saveJson(file,extra);
-    extra.items=presentationItems(await localControl(binding,'events',{turnId:event.turnId}),binding,event.turnId,extra.displayedText);
+    extra.items=presentationItems(records,binding,event.turnId,extra.displayedText);
     extra.pending=false;
     if(file)await saveJson(file,extra);
     // History replay keeps every card; the live turn skips cards already shown.
@@ -260,6 +293,93 @@ function conditionalSnapshot(result,condition){
   return {snapshotEncoding:'full',digest,result};
 }
 
+async function mergeColdPresentation(result,remoteCwd,signal){
+  if(!result.ok)return result;
+  for(const turn of result.value.turns){
+    const ref=turn.nativeTurnRef;
+    if(!ref)continue;
+    try{
+      const file=presentationFile({remoteCwd},ref);
+      const extra=JSON.parse(await readFile(file,{encoding:'utf8',signal}));
+      signal?.throwIfAborted();
+      if(extra.pending){
+        return {ok:false,error:{code:'unsupported',message:'Pending local presentation requires session open',retryable:false}};
+      }
+      if(Array.isArray(extra.items)&&extra.items.length){
+        const ids=new Set(turn.items.map(x=>x.item.itemId));
+        turn.items.push(...extra.items.filter(x=>!ids.has(x.item.itemId)));
+      }
+    }catch(e){
+      signal?.throwIfAborted();
+      if(e.code!=='ENOENT')return {ok:false,error:{code:'unsupported',message:'Windows presentation could not be read statelessly: '+e.message,retryable:false}};
+    }
+  }
+  return result;
+}
+const COLD_UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+async function coldReadSnapshot(params,signal){
+  signal?.throwIfAborted();
+  const {nativeRef,workspace,conditionalSnapshot:condition}=params??{};
+  if(!nativeRef||nativeRef.harnessId!=='claude-code'||typeof nativeRef.nativeSessionId!=='string'||!COLD_UUID.test(nativeRef.nativeSessionId)){
+    return {ok:false,error:{code:'invalidRequest',message:'Claude Code Native Session reference is invalid',retryable:false}};
+  }
+  const nativeId=nativeRef.nativeSessionId;
+  let resolved;
+  try{resolved=await resolveWorkspace(workspace,root);}
+  catch(error){return {ok:false,error:{code:'invalidRequest',message:error.message,retryable:false}};}
+  if(!resolved)return {ok:false,error:{code:'sessionNotFound',message:'No VPS workspace mapping exists for this Windows project',retryable:false}};
+  for(const [sid,binding] of bindings){
+    if(binding.projectId===workspace?.projectId&&binding.remoteCwd===resolved.directory&&binding.nativeSessionId===nativeId){
+      const active=sessions.get(sid);
+      if(active){
+        try{
+          leaseWorker.assertHeld();
+          binding.openingState.lease.assertHeld();
+        }catch(error){
+          return {ok:false,error:{code:'unavailable',message:error.message,retryable:true}};
+        }
+        const live=await snapshotWithPresentation(active,binding,binding,signal);
+        signal?.throwIfAborted();
+        return conditionalSnapshot(live,condition);
+      }
+    }
+  }
+  if(typeof adapter.readSnapshot!=='function'){
+    return {ok:false,error:{code:'unsupported',message:'Upstream adapter does not support stateless history reads',retryable:false}};
+  }
+  let lease;
+  try{
+    leaseWorker.assertHeld();
+    lease=await openSessionLease({kind:'open',id:nativeId});
+  }catch(error){
+    if(error.code==='SESSION_ARCHIVED')return {ok:false,error:{code:'sessionNotFound',message:error.message,retryable:false}};
+    if(error.code==='SESSION_MANAGED')return {ok:false,error:{code:'sessionBusy',message:error.message,retryable:true}};
+    return {ok:false,error:{code:'unavailable',message:error.message,retryable:true}};
+  }
+  try{
+    signal?.throwIfAborted();
+    const claimFile=path.join(root,'.bridge-sessions',nativeId+'.json');
+    const saved=await readFile(claimFile,'utf8').then(JSON.parse,e=>e.code==='ENOENT'?null:Promise.reject(e));
+    if(saved){
+      if(saved.projectId!==workspace.projectId||saved.remoteCwd!==resolved.directory){
+        return {ok:false,error:{code:'sessionNotFound',message:'Native Claude session belongs to a different Windows project',retryable:false}};
+      }
+    }else{
+      try{await lease.send({kind:'verify',cwd:resolved.directory,strict:true});}
+      catch(error){
+        if(error.code==='PROJECT_MISMATCH')return {ok:false,error:{code:'sessionNotFound',message:error.message,retryable:false}};
+        return {ok:false,error:{code:'unavailable',message:error.message,retryable:true}};
+      }
+    }
+    const result=await adapter.readSnapshot({nativeRef,cwd:resolved.directory});
+    signal?.throwIfAborted();
+    const merged=await mergeColdPresentation(result,resolved.directory,signal);
+    signal?.throwIfAborted();
+    return conditionalSnapshot(merged,condition);
+  }finally{
+    lease.close();
+  }
+}
 const openingSessions=new Map(),closingSessions=new Map();
 async function releaseOpening(sessionId,opening){
   if(opening.releasing)return opening.releasing;
@@ -270,8 +390,10 @@ async function releaseOpening(sessionId,opening){
   });return opening.releasing;
 }
 async function request(method, params, signal) {
-  if(method==='health')return {protocol:BRIDGE_PROTOCOL,ingress,bridgeVersion,dependencyVersion,capabilities:['project-context','local-policy','local-hooks','media-cache','agent-context','job-recovery','native-fork','duplex-control','live-reverse-probe','duplex-tools','context-delta','local-mcp','account-usage'],adapterSha256};
-  if(method==='account')return inspectAccount();
+  if(method==='health')return {protocol:BRIDGE_PROTOCOL,ingress,bridgeVersion,dependencyVersion,capabilities:['project-context','local-policy','local-hooks','media-cache','agent-context','job-recovery','native-fork','duplex-control','live-reverse-probe','duplex-tools','context-delta','local-mcp','account-usage','accounts','cold-snapshot','stop-background','batch-controls'],adapterSha256};
+  if(method==='account')return inspectAccount(params);
+  if(method==='accounts')return inspectAccounts(params);
+  if(method==='cold-snapshot')return coldReadSnapshot(params,signal);
   if(method==='reverse-health'){
     const legacy=remoteConfig.legacy;if(!legacy?.enabled)return false;
     try{const {stdout}=await exec('ssh',['-T','-p',String(legacy.port),'-i',legacy.identity,'-o','BatchMode=yes','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+legacy.knownHosts,'-o','ConnectTimeout=8',legacy.user+'@127.0.0.1','echo CODEXHOST_BRIDGE_READY'],{timeout:12000,maxBuffer:4096});return stdout.trim()==='CODEXHOST_BRIDGE_READY';}catch{return false;}
@@ -293,8 +415,13 @@ async function request(method, params, signal) {
     leaseWorker.assertHeld();
     const initialRef=input.kind==='resume'?input.nativeRef:input.kind==='fork'?input.sourceRef:null;
     opening.lease=await openSessionLease({kind:'open',...(initialRef?{id:safeId(initialRef.nativeSessionId)}:{})},()=>{if(!opening.finished||opening.session)void closeStream(2);});
-    const binding={localCwd,sessionId,mediaKey:sessionId,openingState:opening,parentThread,prepareTurn:params.localFeatures?.includes('prepare-turn')===true,duplexControl:params.localControl===true,duplexTools:params.localTools===true,...(params.workspace?.projectId?{projectId:params.workspace.projectId}:{})};
-    const verified=await localControl(binding,'bind',{resume:params.rebind===true});
+    const binding={localCwd,sessionId,mediaKey:sessionId,openingState:opening,parentThread,prepareTurn:params.localFeatures?.includes('prepare-turn')===true,batchControls:params.localControl===true&&params.localFeatures?.includes('batch-controls')===true,duplexControl:params.localControl===true,duplexTools:params.localTools===true,...(params.workspace?.projectId?{projectId:params.workspace.projectId}:{})};
+    let verified,environment;
+    if(binding.batchControls){
+      ({info:verified,environment}=await localControl(binding,'prepare-open',{resume:params.rebind===true}));
+    }else{
+      verified=await localControl(binding,'bind',{resume:params.rebind===true});
+    }
     if(params.workspace && verified.projectId!==params.workspace.projectId)throw new Error('Windows/VPS project identity mismatch');
     const prepared=await prepareWorkspace(verified,root);
     const cwd=prepared.directory;
@@ -309,7 +436,7 @@ async function request(method, params, signal) {
       checkForkSource(input.sourceRef,input.checkpoint);
       try{const history=await snapshotWithPresentation(opened.value,sourceBinding,binding);if(!history.ok)return history;forkSource={binding:sourceBinding,turns:history.value.turns};}finally{await opened.value.close();}
     }
-    const environment=await localControl(binding,'environment');
+    if(!environment)environment=await localControl(binding,'environment');
     if(binding.duplexTools)binding.toolEnvironment=toolBridge.register(binding);
     const knownSession=input.kind==='resume'?await claimNativeSession(input.nativeRef,binding,true):false;
     if(input.kind==='resume'&&!knownSession&&initialRef)await opening.lease.send({kind:'verify',cwd});
@@ -347,10 +474,15 @@ async function request(method, params, signal) {
       }catch(error){return fail('Native branch was created, but bridge inheritance failed for '+s.nativeWriterRef?.nativeSessionId+': '+error.message);}
     }
     binding.permissionMode=s.initialState?.effectivePermissionModeId??input.permissionModeId??environment.defaultMode??'default';
-    await localControl(binding,'permission',{mode:binding.permissionMode});
-    binding.startContext=await localControl(binding,'lifecycle',{event:'SessionStart',payload:{source:input.kind==='fork'?'fork':input.kind==='resume'?'resume':'startup'}});
+    if(binding.batchControls){
+      binding.startContext=(await localControl(binding,'activate-open',{mode:binding.permissionMode,event:'SessionStart',payload:{source:input.kind==='fork'?'fork':input.kind==='resume'?'resume':'startup'}})).hooks;
+    }else{
+      await localControl(binding,'permission',{mode:binding.permissionMode});
+      binding.startContext=await localControl(binding,'lifecycle',{event:'SessionStart',payload:{source:input.kind==='fork'?'fork':input.kind==='resume'?'resume':'startup'}});
+    }
     if(input.kind==='resume'&&!knownSession){const history=await s.readSnapshot();if(!history.ok)return history;}
     await claimNativeSession(s.nativeWriterRef,binding);
+    binding.nativeSessionId=s.nativeWriterRef?.nativeSessionId??s.initialState?.nativeRef?.nativeSessionId??null;
     await loadNoticeState(s.nativeWriterRef,binding);
     await opening.lease.send({kind:'ready'});
     assertOpening(binding);
@@ -362,7 +494,16 @@ async function request(method, params, signal) {
         if(binding.nativeClosed)break;
         binding.processingOutput=(async()=>{
         if(output.kind==='event'){
-          if(output.event.type==='turn.started'){binding.activeTurn=output.event.turnId;delete binding.displayedText;}
+          if(output.event.type==='session.state.changed'&&output.event.state?.nativeRef?.nativeSessionId){
+            binding.nativeSessionId=output.event.state.nativeRef.nativeSessionId;
+          }
+          if(output.event.type==='turn.started'){
+            if(output.event.turnId&&output.event.turnId!==binding.boundTurnId){
+              try{await localControl(binding,'turn',{turnId:output.event.turnId});binding.boundTurnId=output.event.turnId;}
+              catch{send({timing:{phase:'autonomous-turn-bind',status:'failed'}});}
+            }
+            binding.activeTurn=output.event.turnId;delete binding.displayedText;
+          }
           if(output.event.type==='item.completed'&&output.event.snapshot.item.type==='contextCompaction')binding.contextState=null;
         }
         if(output.kind==='event'&&output.event.type==='session.usage.changed')output={...output,event:{...output.event,usage:await cacheUsage(binding,output.event.usage)}};
@@ -401,13 +542,23 @@ async function request(method, params, signal) {
   if(method!=='close')bindings.get(params.sessionId)?.openingState.lease.assertHeld();
   switch (method) {
     case 'background-status': return {busy:typeof s.hasBackgroundWork!=='function'||!!s.hasBackgroundWork()||!!bindings.get(params.sessionId)?.activeTurn};
+    case 'stop-background': {
+      const binding=bindings.get(params.sessionId);
+      const nativeTask=typeof s.stopBackgroundWork==='function'?s.stopBackgroundWork():Promise.resolve({ok:true,value:undefined});
+      const localTask=localControl(binding,'cancel-jobs',{excludeTurnId:binding.activeTurn??undefined});
+      const [nativeRes,localRes]=await Promise.allSettled([nativeTask,localTask]);
+      if(nativeRes.status==='rejected')return {ok:false,error:{code:'nativeFailure',message:nativeRes.reason?.message??String(nativeRes.reason),retryable:true}};
+      if(nativeRes.value&&nativeRes.value.ok===false)return nativeRes.value;
+      if(localRes.status==='rejected')return {ok:false,error:{code:'unavailable',message:localRes.reason?.message??String(localRes.reason),retryable:true}};
+      return {ok:true,value:undefined};
+    }
     case 'commands-list': {
       const listed=await s.commands?.list();if(!listed?.ok)return listed??fail('Native commands unavailable');
       return {...listed,value:{...listed.value,commands:listed.value.commands.filter(c=>c.id==='claude.compact')}};
     }
     case 'commands-execute': {
       if(params.command?.commandId!=='claude.compact')return fail('Only native compact is exposed for the Windows workspace');
-      const binding=bindings.get(params.sessionId);await localControl(binding,'turn',{turnId:params.command.turnId});binding.contextState=null;
+      const binding=bindings.get(params.sessionId);await localControl(binding,'turn',{turnId:params.command.turnId});binding.boundTurnId=params.command.turnId;binding.contextState=null;
       return s.commands.execute(params.command);
     }
     case 'execute': {
@@ -433,6 +584,7 @@ async function request(method, params, signal) {
         let environment,hooks;
         if(binding.prepareTurn){({environment,hooks}=await localControl(binding,'prepare-turn',{turnId:command.turnId,prompt}));}
         else{await localControl(binding,'turn',{turnId:command.turnId});environment=await localControl(binding,'environment');hooks=await localControl(binding,'lifecycle',{event:'UserPromptSubmit',payload:{prompt}});}
+        binding.boundTurnId=command.turnId;
         const update=contextUpdate(binding.contextState,environment);binding.pendingContext=update.state;
         send({timing:{phase:'context-injection',mode:update.mode,bytes:Buffer.byteLength(update.text),fullBytes:Buffer.byteLength(environment.text)}});
         const context=['Current workspace permission mode: '+binding.permissionMode,update.text,...[...(binding.startContext??[]),...hooks].map(h=>h.hookSpecificOutput?.additionalContext??h.additionalContext??'')];binding.startContext=[];
@@ -455,7 +607,7 @@ async function request(method, params, signal) {
       catch(error){if(command.type==='turn.start'){binding.contextState=null;delete binding.pendingContext;delete binding.contextNotice;}throw error;}
       if(command.type==='turn.start'){binding.contextState=result.ok?binding.pendingContext:null;delete binding.pendingContext;}
       if(command.type==='turn.start'&&!result.ok)delete binding.contextNotice;
-      if(command.type==='permissionMode.select'&&result.ok){binding.permissionMode=command.permissionModeId;await localControl(binding,'permission',{mode:command.permissionModeId});}
+      if(command.type==='permissionMode.select'&&result.ok){binding.permissionMode=command.permissionModeId;binding.prefetchEpoch=(binding.prefetchEpoch??0)+1;binding.prefetch?.clear();await localControl(binding,'permission',{mode:command.permissionModeId});}
       return result;
       }catch(error){if(!submitted)error.delivery='not-sent';throw error;}
     }
@@ -491,7 +643,7 @@ readJsonLines(process.stdin,frame=>{
     return;
   }
   if(frame.controlId){send({controlAck:frame.controlId});const pending=localPending.get(frame.controlId);if(!pending)return;localPending.delete(frame.controlId);noteActivity();clearTimeout(pending.timer);if(frame.error)pending.reject(new Error(frame.error));else pending.resolve(frame.value);return;}
-  const active={abandoned:false,controller:['inspect','snapshot'].includes(frame.method)?new AbortController():null};
+  const active={abandoned:false,controller:['inspect','snapshot','cold-snapshot'].includes(frame.method)?new AbortController():null};
   activeRequests.set(frame.id,active);
   noteActivity();
   // The relay owns the terminal cancellation reply. Writes keep running, but

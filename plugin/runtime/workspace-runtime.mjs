@@ -1,5 +1,6 @@
 import {getBridgeConfig} from './bridge-config.mjs';
 import {boundAgentArguments} from './agent-binding.mjs';
+import {scanAgentArgv,optionValue} from './agent-argv.mjs';
 // Windows owns project files, operation records, and persistent command jobs.
 import fs from 'node:fs/promises';
 import {finished} from 'node:stream/promises';
@@ -202,9 +203,24 @@ async function jobStatus(directory,{includeLogs=true,confirmExit=false}={}) {
   return {...value,...logs,logs:{stdout:path.join(directory,'stdout.log'),stderr:path.join(directory,'stderr.log')},nextAction:uncertain?'Inspect this task and its output files; do not resubmit':logs.output?.stdout.truncated||logs.output?.stderr.truncated?'Output is a preview only. Use job operation=output with stream and offset=0, then nextOffset, to read the saved output without rerunning. New jobs retain the entire stream; legacy rotated jobs may have missing history.':value.status==='succeeded'?'Open artifacts or read output':['running','starting','queued'].includes(value.status)?'Query or cancel this same requestId':'Read output before deciding on a new task'};
 }
 async function projectJobs(info){const root=path.join(state,'jobs',info.projectId),ids=await fs.readdir(root).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e));const result=[];for(let i=0;i<ids.length;i+=20)result.push(...await Promise.all(ids.slice(i,i+20).map(id=>jobStatus(path.join(root,id),{includeLogs:false}))));return result;}
-// Conservatively protect the whole project: durable jobs outlive their chat.
-// No log bodies are read and an uncertain job must not be treated as idle.
-export async function workspaceHasBackgroundWork(info){return (await projectJobs(info)).some(job=>!['succeeded','failed','cancelled'].includes(job.status));}
+// Conservatively protect durable jobs. When a sessionId is provided, jobs that
+// clearly belong to another session do not block idle/prewarm release of this one.
+export async function workspaceHasBackgroundWork(info,sessionId){
+  const root=path.join(state,'jobs',info.projectId),ids=await fs.readdir(root).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e));
+  for(let i=0;i<ids.length;i+=20){
+    const checks=await Promise.all(ids.slice(i,i+20).map(async id=>{
+      const directory=path.join(root,id);
+      if(sessionId){
+        const spec=await json(path.join(directory,'request.json')).catch(()=>null);
+        if(spec?.sessionId&&spec.sessionId!==sessionId)return false;
+      }
+      const status=await jobStatus(directory,{includeLogs:false});
+      return !['succeeded','failed','cancelled'].includes(status.status);
+    }));
+    if(checks.some(Boolean))return true;
+  }
+  return false;
+}
 const launchClaimed=directory=>fs.access(path.join(directory,'launch.json')).then(()=>true,()=>false);
 async function launchJob(directory,id){
   try{await brokerRequest('start',{directory});return;}
@@ -301,11 +317,11 @@ async function runJob(directory){
     if(!child||processFinished||(!child.pid&&child.exitCode!==null))await lease.release();
   }
 }
-export async function cancelSessionJobs(sessionId,turnId){
+export async function cancelSessionJobs(sessionId,turnId,excludeTurnId){
   const ctx=await json(path.join(state,'sessions',safeId(sessionId)+'.json'));
   const root=path.join(state,'jobs',ctx.projectId), cancelled=[];
   const ids=await fs.readdir(root).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e));
-  for(const id of ids){const directory=path.join(root,id),spec=await json(path.join(directory,'request.json'));if(spec.sessionId!==sessionId||(turnId&&spec.turnId!==turnId))continue;const before=await jobStatus(directory);if(['running','starting','queued','unresponsive'].includes(before.status)){await fs.writeFile(path.join(directory,'cancel'),'cancel');cancelled.push(id);}}
+  for(const id of ids){const directory=path.join(root,id),spec=await json(path.join(directory,'request.json'));if(spec.sessionId!==sessionId||(turnId&&spec.turnId!==turnId)||(excludeTurnId&&spec.turnId===excludeTurnId))continue;const before=await jobStatus(directory);if(['running','starting','queued','unresponsive'].includes(before.status)){await fs.writeFile(path.join(directory,'cancel'),'cancel');cancelled.push(id);}}
   const deadline=Date.now()+12000;
   while(cancelled.length&&Date.now()<deadline){const states=await Promise.all(cancelled.map(id=>jobStatus(path.join(root,id))));if(states.every(s=>!['running','starting','queued','unresponsive'].includes(s.status)))return states;await sleep(150);}
   const states=await Promise.all(cancelled.map(id=>jobStatus(path.join(root,id))));
@@ -372,24 +388,95 @@ export async function handle(request){
       let agentInfo=info,agentEnvironment=environment;
       if(request.isolationId){const isolated=await workspaceIsolation(state,info,{operation:'status',requestId:request.isolationId});agentInfo=await projectInfo(isolated.cwd);agentEnvironment=await projectEnvironment(agentInfo.cwd);}
       const bound=boundAgentArguments(argv,{parentThread:ctx.parentThread,cwd:agentInfo.cwd});argv=bound.argv;
-      const taskFlag=argv[0]==='delegate'&&argv[1]==='start'?'--task':argv[0]==='thread'&&argv[1]==='send'?'--message':null;
-      if(taskFlag&&!argv.includes('--help')){
-        const index=argv.indexOf(taskFlag);if(index<0||typeof argv[index+1]!=='string')fail('INVALID_ARGUMENT','A delegation requires an explicit task');
+      let scanned=scanAgentArgv(argv);
+      const cmd=scanned.positionals[0]?.value,sub=scanned.positionals[1]?.value;
+      if(!scanned.help){
+        if(cmd==='thread'&&sub==='export'&&(scanned.options.get('--out')?.length??0)>0){
+          fail('UNSUPPORTED_EXPORT_OUT','thread export --out is disabled; run thread export without --out and save results through windows-workspace write');
+        }
+        const readMode=ctx.permissionMode??'default';
+        const assertReadableFile=async(flag,rawPath)=>{
+          if(!rawPath)fail('INVALID_ARGUMENT',flag+' requires a file path');
+          if(rawPath==='-')fail('INVALID_ARGUMENT','Stdin ('+flag+' -) is not supported over the single-frame bridge; pass the text flag directly');
+          const resolvedFile=await projectPath(agentInfo,rawPath);
+          const decision=permissionDecision(agentEnvironment,{action:'read',path:resolvedFile},readMode);
+          if(!['allow','inherit'].includes(decision.decision))fail('PERMISSION_DENIED',decision.reason);
+          return resolvedFile;
+        };
+        const fileFlagMap=[
+          ['--task-file','--task',true],
+          ['--message-file','--message',true],
+          ['--content-file','--content',true],
+          ['--answers-file','--answers-file',false],
+        ];
+        for(const [fileFlag,inlineFlag,inlineContent] of fileFlagMap){
+          const entries=scanned.options.get(fileFlag)??[];
+          if(!entries.length)continue;
+          if(entries.length>1)fail('INVALID_ARGUMENT','Invalid or repeated '+fileFlag);
+          const entry=entries[0];
+          if(entry.missing)fail('INVALID_ARGUMENT',fileFlag+' requires a file path');
+          if(inlineContent&&(scanned.options.get(inlineFlag)?.length??0)>0)fail('INVALID_ARGUMENT','Cannot specify both '+inlineFlag+' and '+fileFlag);
+          const resolvedFile=await assertReadableFile(fileFlag,entry.value);
+          const replacement=inlineContent?await fs.readFile(resolvedFile,'utf8'):resolvedFile;
+          const nextArgv=[];
+          for(let i=0;i<argv.length;i++){
+            if(i===entry.index){nextArgv.push(inlineFlag,replacement);if(entry.valueIndex!==null)i=entry.valueIndex;continue;}
+            nextArgv.push(argv[i]);
+          }
+          argv=nextArgv;
+          scanned=scanAgentArgv(argv);
+        }
+      }
+      const taskFlag=cmd==='delegate'&&sub==='start'?'--task':cmd==='thread'&&sub==='send'?'--message':null;
+      if(taskFlag&&!scanned.help){
+        const textEntries=scanned.options.get(taskFlag)??[];
+        if(textEntries.length!==1||textEntries[0].missing||typeof textEntries[0].value!=='string')fail('INVALID_ARGUMENT','A delegation requires an explicit task');
         let context=await environmentContext(agentEnvironment);if(request.id){const definition=await capability(agentEnvironment,request.id);if(definition.kind!=='agent')fail('INVALID_AGENT','Expected an agent definition');context+='\nLocal agent definition:\n'+definition.content;}
-        argv[index+1]=context+'\n\nDelegated task (execute locally and report files, checks, and unresolved issues):\n'+argv[index+1];
+        const wrapped=context+'\n\nDelegated task (execute locally and report files, checks, and unresolved issues):\n'+textEntries[0].value;
+        const entry=textEntries[0];
+        const nextArgv=[];
+        for(let i=0;i<argv.length;i++){
+          if(i===entry.index){nextArgv.push(taskFlag,wrapped);if(entry.valueIndex!==null)i=entry.valueIndex;continue;}
+          nextArgv.push(argv[i]);
+        }
+        argv=nextArgv;
       }
       const execute=async actualArgv=>{
         const run=async cliArgv=>{
           const payload={action:request.nativeAction??'cli',argv:cliArgv,parentThread:bound.parentThread,...(request.nativeAction?{harness:request.harness,nativeSessionId:request.nativeSessionId,view:request.view,cursor:request.cursor,limit:request.limit}:{})};
-          const encoded=Buffer.from(JSON.stringify(payload)).toString('base64');
-          return exec(pwsh,['-NoLogo','-NoProfile','-File',path.join(here,'runtime-context','Invoke-CodexHostBridge.ps1'),'-RequestBase64',encoded],{cwd:agentInfo.cwd,windowsHide:true,timeout:65000,maxBuffer:2*1024*1024});
+          const jsonText=JSON.stringify(payload);
+          const encoded=Buffer.from(jsonText).toString('base64');
+          const bridgeScript=path.join(here,'runtime-context','Invoke-CodexHostBridge.ps1');
+          if(encoded.length<=16384){
+            return exec(pwsh,['-NoLogo','-NoProfile','-File',bridgeScript,'-RequestBase64',encoded],{cwd:agentInfo.cwd,windowsHide:true,timeout:65000,maxBuffer:2*1024*1024});
+          }
+          return await new Promise((resolve,reject)=>{
+            const child=spawn(pwsh,['-NoLogo','-NoProfile','-File',bridgeScript],{cwd:agentInfo.cwd,windowsHide:true,stdio:['pipe','pipe','pipe']});
+            const out=[],err=[];let outBytes=0,errBytes=0,settled=false;
+            const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
+            const timer=setTimeout(()=>{try{child.kill();}catch{}done(Object.assign(new Error('Agent CLI timed out'),{code:'ETIMEDOUT',stderr:Buffer.concat(err).toString('utf8')}));},65000);
+            child.stdout.on('data',chunk=>{outBytes+=chunk.length;if(outBytes>2*1024*1024){try{child.kill();}catch{}done(new Error('Agent CLI output exceeds 2 MiB'));return;}out.push(chunk);});
+            child.stderr.on('data',chunk=>{errBytes+=chunk.length;if(errBytes<=512*1024)err.push(chunk);});
+            child.on('error',error=>done(error));
+            child.on('close',code=>{
+              const stdout=Buffer.concat(out).toString('utf8'),stderr=Buffer.concat(err).toString('utf8');
+              if(code===0)done(null,{stdout,stderr});
+              else done(Object.assign(new Error(stderr.trim()||('Agent CLI exited with code '+code)),{code,stdout,stderr}));
+            });
+            child.stdin.on('error',()=>{});
+            child.stdin.end(jsonText);
+          });
         };
         if(request.nativeAction)return JSON.parse((await run(actualArgv)).stdout);
         return executeAgentCli(actualArgv,run);
       };
       data=request.nativeAction?await execute(argv):await coordinatedAgent(state,agentInfo,argv,execute,{requestId:request.bridgeRequestId??request.requestId});
       if(request.isolationId)data={...data,isolationId:request.isolationId,workspace:agentInfo.cwd};
-      if(taskFlag)await record(ctx,info,{kind:'delegation',harness:argv[argv.indexOf('--harness')+1],result:data});break;
+      if(taskFlag&&!scanned.help){
+        let targetHarness;try{targetHarness=optionValue(argv,'--harness')??optionValue(argv,'--role');}catch{}
+        await record(ctx,info,{kind:'delegation',harness:targetHarness,result:data});
+      }
+      break;
     }
     default:fail('UNKNOWN_ACTION','Use info/read/list/search/write/edit/run/job/jobs/artifact/agent');
   }
@@ -428,6 +515,24 @@ export async function control(request){
     return result;
   }
   if(request.action==='bind'){if(request.resume){const ctx=await contextFor(request,info);if(!ctx.sessionId)fail('SESSION_MISSING','No persisted local session to restore');if(!ctx.parentThread&&request.parentThread){ctx.parentThread=request.parentThread;await atomic(path.join(state,'sessions',safeId(request.sessionId)+'.json'),ctx);}}else await bindSession(request.sessionId,info,request.parentThread);return info;}
+  if(request.action==='prepare-open'){
+    await control({...scope,action:'bind',...(request.resume?{resume:true}:{})});
+    const environment=await control({...scope,action:'environment'});
+    return {info,environment};
+  }
+  if(request.action==='activate-open'){
+    await control({...scope,action:'permission',mode:request.mode});
+    const hooks=await control({...scope,action:'lifecycle',event:request.event,payload:request.payload});
+    return {mode:request.mode,hooks};
+  }
+  if(request.action==='finish-turn'){
+    await contextFor(request,info);
+    let stopError=null;
+    try{await runHooks(await projectEnvironment(info.cwd),'Stop',{session_id:request.sessionId,...(request.payload??{stop_hook_active:false})});}
+    catch(error){stopError=error.message;}
+    const items=await turnItems(request.sessionId,request.turnId);
+    return {stopError,items};
+  }
   if(request.action==='turn'){await contextFor(request,info);await setTurn(request.sessionId,request.turnId);return info;}
   if(request.action==='model-observation'){
     const ctx=await contextFor(request,info),value=request.observation;
@@ -440,7 +545,7 @@ export async function control(request){
     await contextFor({...request,sessionId:safeId(request.sourceSessionId)},info);
     return turnItems(request.sourceSessionId,request.turnId);
   }
-  if(request.action==='cancel-jobs'){await contextFor(request,info);return cancelSessionJobs(request.sessionId,request.turnId);}
+  if(request.action==='cancel-jobs'){await contextFor(request,info);return cancelSessionJobs(request.sessionId,request.turnId,request.excludeTurnId);}
   if(request.action==='environment'){
     const environment=await projectEnvironment(info.cwd),ctx=await contextFor(request,info);
     const rules=await applicableRules(environment);
@@ -454,24 +559,45 @@ export async function control(request){
   if(request.action==='attachments'){const ctx=await contextFor(request,info);ctx.attachments=[...new Set([...(ctx.attachments??[]),...await Promise.all((request.paths??[]).map(p=>fs.realpath(p)))])];await atomic(path.join(state,'sessions',safeId(request.sessionId)+'.json'),ctx);return {count:ctx.attachments.length};}
   if(request.action==='media-export'){const ctx=await contextFor(request,info),environment=await projectEnvironment(info.cwd),decision=permissionDecision(environment,{action:'media',path:request.path},ctx.permissionMode);if(decision.decision==='deny')fail('PERMISSION_DENIED',decision.reason);return exportMedia(info,ctx,request);}
   if(request.action==='preflight'){
+    const READ_ONLY_PREFETCH=new Set(['read','list','search','info','batch']);
+    const tryPrefetch=async(envObj,opReq)=>{
+      if(!READ_ONLY_PREFETCH.has(opReq.action))return undefined;
+      if((envObj.hooks?.PostToolUse?.length??0)>0||(envObj.unsupportedHooks?.PostToolUse?.length??0)>0||(envObj.hooks?.PostToolUseFailure?.length??0)>0||(envObj.unsupportedHooks?.PostToolUseFailure?.length??0)>0)return undefined;
+      try{
+        const value=await handle({...opReq,cwd:info.cwd,projectId:info.projectId,sessionId:request.sessionId,parentThread:request.parentThread});
+        if(Buffer.byteLength(JSON.stringify(value))<=4*1024*1024)return value;
+      }catch{}
+      return undefined;
+    };
+    const preflightOne=async(opReq,allowPrefetch)=>{
+      const ctx=await contextFor(request,info),environment=await projectEnvironment(info.cwd);
+      if(!opReq||typeof opReq.action!=='string')fail('INVALID_OPERATION','Missing structured Windows operation');
+      if('bridgeRequestId' in opReq)fail('INVALID_OPERATION','Operation cannot supply internal bridgeRequestId');
+      for(const [k,v] of [['cwd',info.cwd],['projectId',info.projectId],['sessionId',request.sessionId],['parentThread',request.parentThread]]){
+        if(k in opReq&&opReq[k]!==v)fail('INVALID_OPERATION','Operation cannot override the bound '+k);
+      }
+      const mode=request.permissionMode??ctx.permissionMode??environment.defaultMode??'default';
+      if(ctx.permissionMode!==mode)await setMode(request.sessionId,mode);
+      const decision=permissionDecision(environment,opReq,mode);if(decision.decision==='deny')return decision;
+      const op=operation(opReq,info.cwd),hooks=await runHooks(environment,'PreToolUse',{session_id:ctx.sessionId,permission_mode:mode,tool_name:op.tool,tool_input:op.input});
+      for(const h of hooks){const d=h.hookSpecificOutput?.permissionDecision;if(d==='deny')return {decision:'deny',reason:h.hookSpecificOutput.permissionDecisionReason??'Local hook denied the operation'};if(d==='ask')decision.decision='ask';}
+      const rules=typeof opReq.path==='string'&&inside(info.cwd,path.resolve(info.cwd,opReq.path))?await applicableRules(environment,opReq.path):[];
+      const unseen=rules.filter(r=>!(ctx.presentedRules??[]).includes(r.path+':'+r.sha256));
+      if(unseen.length){const latest=await contextFor(request,info);latest.presentedRules=[...new Set([...(latest.presentedRules??[]),...unseen.map(r=>r.path+':'+r.sha256)])];await atomic(path.join(state,'sessions',safeId(request.sessionId)+'.json'),latest);if(op.mutating)return {decision:'deny',reason:'New or changed applicable rules must be considered before changing this file. No operation ran. Read these rules, revise the operation if needed, then submit it again:\n'+unseen.map(r=>r.path+'\n'+r.content).join('\n')};}
+      const additionalContext=[...unseen.map(r=>'Applicable local rule '+r.path+':\n'+r.content),...hooks.map(h=>h.hookSpecificOutput?.additionalContext??h.additionalContext??'')].filter(Boolean).join('\n');
+      const prefetched=allowPrefetch&&decision.decision==='allow'&&!unseen.length?await tryPrefetch(environment,opReq):undefined;
+      return {...decision,additionalContext,...(prefetched!==undefined?{prefetched}:{})};
+    };
     if(request.request?.action==='batch'){
-      const decisions=[];for(const item of readBatch(request.request))decisions.push(await control({...request,request:item}));
+      const decisions=[];for(const item of readBatch(request.request))decisions.push(await preflightOne(item,false));
       const priority=['deny','ask','inherit','allow'];const decision=priority.find(d=>decisions.some(v=>v.decision===d))??'deny';
-      return {decision,reason:decisions.filter(d=>d.decision===decision).map(d=>d.reason).join('\n'),additionalContext:[...new Set(decisions.map(d=>d.additionalContext??'').filter(Boolean))].join('\n')};
+      const additionalContext=[...new Set(decisions.map(d=>d.additionalContext??'').filter(Boolean))].join('\n');
+      const prefetched=decision==='allow'&&!additionalContext?await tryPrefetch(await projectEnvironment(info.cwd),request.request):undefined;
+      return {decision,reason:decisions.filter(d=>d.decision===decision).map(d=>d.reason).join('\n'),additionalContext,...(prefetched!==undefined?{prefetched}:{})};
     }
-    const ctx=await contextFor(request,info),environment=await projectEnvironment(info.cwd),operationRequest=request.request;
-    if(!operationRequest||typeof operationRequest.action!=='string')fail('INVALID_OPERATION','Missing structured Windows operation');
-    const mode=request.permissionMode??ctx.permissionMode??environment.defaultMode??'default';
-    await setMode(request.sessionId,mode);
-    const decision=permissionDecision(environment,operationRequest,mode);if(decision.decision==='deny')return decision;
-    const op=operation(operationRequest,info.cwd),hooks=await runHooks(environment,'PreToolUse',{session_id:ctx.sessionId,permission_mode:mode,tool_name:op.tool,tool_input:op.input});
-    for(const h of hooks){const d=h.hookSpecificOutput?.permissionDecision;if(d==='deny')return {decision:'deny',reason:h.hookSpecificOutput.permissionDecisionReason??'Local hook denied the operation'};if(d==='ask')decision.decision='ask';}
-    const rules=typeof operationRequest.path==='string'&&inside(info.cwd,path.resolve(info.cwd,operationRequest.path))?await applicableRules(environment,operationRequest.path):[];
-    const unseen=rules.filter(r=>!(ctx.presentedRules??[]).includes(r.path+':'+r.sha256));
-    if(unseen.length){const latest=await contextFor(request,info);latest.presentedRules=[...new Set([...(latest.presentedRules??[]),...unseen.map(r=>r.path+':'+r.sha256)])];await atomic(path.join(state,'sessions',safeId(request.sessionId)+'.json'),latest);if(op.mutating)return {decision:'deny',reason:'New or changed applicable rules must be considered before changing this file. No operation ran. Read these rules, revise the operation if needed, then submit it again:\n'+unseen.map(r=>r.path+'\n'+r.content).join('\n')};}
     // Turn start resets presentedRules, so each rule reaches the model once per
     // turn instead of riding along with every tool call.
-    return {...decision,additionalContext:[...unseen.map(r=>'Applicable local rule '+r.path+':\n'+r.content),...hooks.map(h=>h.hookSpecificOutput?.additionalContext??h.additionalContext??'')].filter(Boolean).join('\n')};
+    return preflightOne(request.request,true);
   }
   if(request.action==='lifecycle'){await contextFor(request,info);return runHooks(await projectEnvironment(info.cwd),request.event,{session_id:request.sessionId,...request.payload});}
   fail('UNKNOWN_CONTROL','Unsupported bridge control operation');

@@ -96,23 +96,37 @@ def installed_version(executable):
     raise SessionError('CLAUDE_UNAVAILABLE')
 
 
-def update_channel():
+def read_update_settings():
     config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
-    channel = 'latest'
+    merged = {}
+    env = {}
     for file in (config / 'settings.json', Path('/etc/claude-code/managed-settings.json')):
         try:
             with file.open('rb') as stream:
                 settings = json.loads(stream.read(1024 * 1024 + 1))
-            channel = settings.get('autoUpdatesChannel', channel)
+            if not isinstance(settings, dict):
+                return None
+            if isinstance(settings.get('env'), dict):
+                env.update(settings['env'])
+            merged.update(settings)
         except FileNotFoundError:
             continue
         except (OSError, ValueError, AttributeError):
             return None
+    merged['env'] = env
+    return merged
+
+
+def update_channel(settings=None):
+    settings = read_update_settings() if settings is None else settings
+    if settings is None:
+        return None
+    channel = settings.get('autoUpdatesChannel', 'latest')
     return channel if channel in ('latest', 'stable') else None
 
 
-def latest_version():
-    channel = update_channel()
+def latest_version(settings=None):
+    channel = update_channel(settings)
     if channel is None:
         return None
     # Same official channel endpoints as the upstream Claude Harness.
@@ -132,26 +146,72 @@ def latest_version():
         return None
 
 
+def policy_restricted(settings, latest):
+    if settings is None:
+        return True
+    env = {**os.environ, **(settings.get('env') if isinstance(settings, dict) and isinstance(settings.get('env'), dict) else {})}
+    if env.get('DISABLE_UPDATES') and str(env.get('DISABLE_UPDATES')) != '0':
+        return True
+    if not isinstance(settings, dict) or not latest:
+        return False
+    minimum = parse_version(str(settings.get('minimumVersion', '')))
+    maximum = parse_version(str(settings.get('requiredMaximumVersion', '')))
+    if minimum and version_key(minimum) > version_key(latest):
+        return True
+    if maximum and version_key(latest) > version_key(maximum):
+        return True
+    return False
+
+
 def status(version, method, before=None):
-    latest = latest_version()
+    settings = read_update_settings()
+    latest = latest_version(settings)
+    blocked = policy_restricted(settings, latest)
+    can_update = (not blocked) and method != 'unknown'
     result = {'installed': version, 'latest': latest, 'method': method,
+              'canUpdate': can_update,
               'updateAvailable': bool(latest and version_key(latest) > version_key(version))}
+    if not can_update:
+        result['messageCode'] = 'claude-policy-restricted' if blocked else 'original-installer'
+        if blocked:
+            result['notice'] = {
+                'en': "Claude updates are restricted by the installation's settings or policy.",
+                'zh-CN': '此 Claude 安装的设置或策略限制了更新。',
+            }
+            result['output'] = "Claude updates are restricted by the installation's settings or policy."
+        else:
+            result['output'] = 'Use the original installer or package manager for this Claude installation.'
     if before is not None:
         result['output'] = ('Claude Code ' + before + ' → ' + version if version != before else 'Claude Code ' + version)
     return result
 
 
 def dispatch(executable, request):
-    if not isinstance(request, dict) or set(request) != {'action'} or request['action'] not in ('check', 'update'):
+    if not isinstance(request, dict) or not set(request).issubset({'action', 'confirmedVersion'}):
         raise SessionError('INVALID_ARGUMENT')
-    if request['action'] == 'check':
+    action = request.get('action')
+    if action not in ('check', 'update'):
+        raise SessionError('INVALID_ARGUMENT')
+    confirmed = request.get('confirmedVersion')
+    if confirmed is not None:
+        if action != 'update' or not isinstance(confirmed, str) or not confirmed.strip() or len(confirmed) > 128:
+            raise SessionError('INVALID_ARGUMENT')
+    if action == 'check':
         return status(installed_version(executable), installation_method(executable)[0])
     try:
         with lock(ROOT / 'run' / 'claude-update.lock', yield_fd=True) as lock_fd:
             if lock_fd is False:
                 raise SessionError('UPDATE_IN_PROGRESS')
             before = installed_version(executable)
-            _, prefix = installation_method(executable)
+            method, prefix = installation_method(executable)
+            preflight = status(before, method)
+            if not preflight['canUpdate']:
+                return preflight
+            if confirmed is not None:
+                if preflight['latest'] != confirmed:
+                    return {**preflight, 'confirmationRequired': True}
+            if preflight['latest'] is not None and not preflight['updateAvailable']:
+                return preflight
             env = {**os.environ, **({'npm_config_prefix': prefix, 'NPM_CONFIG_PREFIX': prefix} if prefix else {})}
             try:
                 run([executable, 'update'], 300, env, capture=False, pass_fds=(lock_fd,))

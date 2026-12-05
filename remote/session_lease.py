@@ -86,14 +86,25 @@ def main():
         for line in sys.stdin:
             command = json.loads(line)
             if command['kind'] == 'verify':
-                # Reuse the same native lookup as inventory before an unclaimed resume.
-                from session_inventory import transcript_info, transcripts
+                # Reuse the same native lookup as inventory before an unclaimed resume or cold read.
+                if not isinstance(initial, str) or not UUID.fullmatch(initial):
+                    raise SessionError('PROJECT_MISMATCH')
+                from session_inventory import optional_json, transcript_info, transcripts
                 locations, uncertain = transcripts(initial)
                 if uncertain or len(locations) > 1:
                     raise SessionError('PROJECT_MISMATCH')
                 if locations:
                     meta = transcript_info(locations[0], initial)
                     if meta['cwd'] != command['cwd']:
+                        raise SessionError('PROJECT_MISMATCH')
+                elif command.get('strict'):
+                    config_dir = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
+                    pending = config_dir / 'codexhost' / 'pending-sessions' / initial / 'session.json'
+                    try:
+                        data = optional_json(pending)
+                    except SessionError:
+                        raise SessionError('PROJECT_MISMATCH') from None
+                    if not isinstance(data, dict) or data.get('sessionId') != initial or data.get('cwd') != command['cwd']:
                         raise SessionError('PROJECT_MISMATCH')
                 response()
                 continue

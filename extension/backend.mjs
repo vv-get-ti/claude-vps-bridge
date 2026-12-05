@@ -23,10 +23,23 @@ const MAX_JOBS=16;
 
 function fail(code,message){return Object.assign(new Error(message),{code});}
 
+function deriveDataRoot(extensionDir){
+  if(process.env.CODEXHOST_DATA_DIR)return process.env.CODEXHOST_DATA_DIR;
+  let dir=path.resolve(extensionDir);
+  for(let i=0;i<6;i++){
+    const parent=path.dirname(dir);
+    const name=path.basename(dir);
+    if(name==='host-extensions'||name==='desktop-extensions')return parent;
+    if(parent===dir)break;
+    dir=parent;
+  }
+  return path.resolve(extensionDir,'..','..');
+}
+
 export async function activate(ctx){
   const jobs=new Map();
   let mutation=null;
-  const dataRoot=process.env.CODEXHOST_DATA_DIR||path.resolve(ctx.extensionDir,'..','..');
+  const dataRoot=deriveDataRoot(ctx.extensionDir);
 
   async function locate(){
     const settings=await ctx.readSettings().catch(()=>({}));

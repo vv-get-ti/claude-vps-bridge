@@ -1,4 +1,5 @@
 import {getBridgeConfig} from './bridge-config.mjs';
+import {scanAgentArgv,optionValue} from './agent-argv.mjs';
 // Local configuration is interpreted here. Credentials and provider settings never leave Windows.
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,22 +12,25 @@ import {mcpOperation} from './mcp-runtime.mjs';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const slash=value=>value.replaceAll('\\','/');
-const missing=error=>{if(error.code==='ENOENT')return null;throw error;};
+const missing=error=>{if(error.code==='ENOENT'||error.code==='ENOTDIR')return null;throw error;};
 const error=(code,message)=>{throw Object.assign(new Error(message),{code});};
 const maxText=512*1024;
 const sensitive=/ANTHROPIC|OPENAI|API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|BASE_URL|AUTH|CODEXHOST|CLAUDE_CODE|NODE_OPTIONS|NODE_PATH|PYTHONPATH/i;
 export const inside=(root,file)=>{const relative=path.relative(root,file);return relative===''||(!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative));};
 async function textFile(file){const b=await fs.readFile(file).catch(missing);if(b===null)return null;if(b.length>maxText)error('CONFIG_TOO_LARGE',file+' exceeds 512 KiB; split the rule instead of silently truncating');return new TextDecoder('utf-8',{fatal:true}).decode(b);}
 export function frontmatter(text){const match=text.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);if(!match)return {meta:{},body:text};const meta=parseYaml(match[1],{maxAliasCount:20});if(meta!==null&&(typeof meta!=='object'||Array.isArray(meta)))error('INVALID_FRONTMATTER','Expected a YAML mapping');return {meta:meta??{},body:text.slice(match[0].length)};}
-async function markdownFiles(root,seen=new Set()){
+async function markdownFiles(root,seen=new Set(),track){
+  if(track)await track(root);
   const actual=await fs.realpath(root).catch(missing);if(!actual||seen.has(actual))return [];seen.add(actual);
-  const results=[];for(const entry of (await fs.readdir(root,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){const file=path.join(root,entry.name);if(entry.isDirectory()||entry.isSymbolicLink()){const st=await fs.stat(file).catch(missing);if(st?.isDirectory())results.push(...await markdownFiles(file,seen));else if(st?.isFile()&&file.endsWith('.md'))results.push(file);}else if(entry.isFile()&&file.endsWith('.md'))results.push(file);if(results.length>500)error('CONFIG_TOO_MANY_FILES','More than 500 rule files in '+root);}
+  if(track)await track(actual);
+  const results=[];for(const entry of (await fs.readdir(root,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){const file=path.join(root,entry.name);if(entry.isDirectory()||entry.isSymbolicLink()){if(track&&entry.isSymbolicLink())await track(file);const st=await fs.stat(file).catch(missing);if(st?.isDirectory())results.push(...await markdownFiles(file,seen,track));else if(st?.isFile()&&file.endsWith('.md'))results.push(file);}else if(entry.isFile()&&file.endsWith('.md'))results.push(file);if(results.length>500)error('CONFIG_TOO_MANY_FILES','More than 500 rule files in '+root);}
   return results;
 }
 // Root and scoped rules share resolution, metadata, cycle and depth semantics.
-function ruleLoader(home,rules){
+function ruleLoader(home,rules,track){
   const visited=new Set();
   async function rule(file,scope,paths=[],depth=0){
+    if(track)await track(file);
     const text=await textFile(file);if(text===null){if(depth>0)error('RULE_IMPORT_MISSING','Imported rule does not exist: '+file);return;}const actual=await fs.realpath(file),key=actual+'\0'+scope+'\0'+JSON.stringify(paths);if(visited.has(key))return;visited.add(key);
     if(depth>5)error('RULE_IMPORT_DEPTH','Rule import depth exceeds 5: '+file);
     const {meta,body}=frontmatter(text);const filters=meta.paths===undefined?paths:meta.paths;if(!Array.isArray(filters)||filters.some(p=>typeof p!=='string'))error('INVALID_RULE_PATHS','paths must be a YAML string list: '+file);
@@ -35,28 +39,88 @@ function ruleLoader(home,rules){
   }
   return rule;
 }
+const envCache=new Map();
+function deepFreeze(value){
+  if(!value||typeof value!=='object'||Object.isFrozen(value))return value;
+  Object.freeze(value);
+  for(const item of Array.isArray(value)?value:Object.values(value))deepFreeze(item);
+  return value;
+}
+async function probeEntry(file,cached){
+  const st=await fs.lstat(file).catch(missing);
+  if(!st)return null;
+  let prefix='';
+  let effective=st;
+  if(st.isSymbolicLink()){
+    const target=await fs.readlink(file).catch(missing);
+    effective=await fs.stat(file).catch(missing);
+    if(!effective)return {sig:'L:'+String(target)+'->null'};
+    prefix='L:'+String(target)+'->';
+  }
+  const real=await fs.realpath(file).catch(missing);
+  const realTag=real?'R:'+real+':':'';
+  if(effective.isDirectory()){
+    const names=await fs.readdir(file).catch(missing);
+    if(!names)return null;
+    names.sort();
+    return {sig:prefix+realTag+'D:'+effective.mtimeMs+':'+effective.ctimeMs+':'+sha(names.join('\0'))};
+  }
+  if(effective.isFile()&&effective.size<=maxText){
+    const meta=prefix+realTag+'M:'+effective.mtimeMs+':'+effective.ctimeMs+':'+effective.size;
+    // Fast-path untouched files older than 2s without re-reading content; recently
+    // touched files still verify content hash to stay immune to mtime granularity.
+    if(cached&&cached.meta===meta&&Date.now()-effective.mtimeMs>2000)return cached;
+    const raw=await fs.readFile(file).catch(missing);
+    return raw?{meta,sig:prefix+realTag+'F:'+raw.length+':'+sha(raw)}:null;
+  }
+  return {sig:prefix+realTag+'O:'+effective.mtimeMs+':'+effective.ctimeMs+':'+effective.size};
+}
+async function cacheValid(entry){
+  const probes=entry.probes;
+  let next=0,valid=true;
+  const workers=Array.from({length:Math.min(32,probes.length)},async()=>{
+    while(valid&&next<probes.length){
+      const [file,expected]=probes[next++];
+      const current=await probeEntry(file,expected);
+      if((current?.sig??null)!==(expected?.sig??null)){valid=false;return;}
+    }
+  });
+  await Promise.all(workers);
+  return valid;
+}
 export async function projectEnvironment(cwd,{home=os.homedir()}={}){
-  cwd=await fs.realpath(cwd);home=path.resolve(home);const user=path.join(home,'.claude'),rules=[],capabilities=new Map(),settings=[],warnings=[];
-  const rule=ruleLoader(home,rules);
-  async function config(file){const text=await textFile(file);if(text===null)return;const value=JSON.parse(text);if(!value||typeof value!=='object'||Array.isArray(value))error('INVALID_SETTINGS','Expected an object: '+file);settings.push({path:file,sha256:sha(text),value});}
+  cwd=await fs.realpath(cwd);home=path.resolve(home);
+  const cacheKey=cwd+'\0'+home;
+  const cached=envCache.get(cacheKey);
+  if(cached&&await cacheValid(cached))return cached.result;
+  const probed=new Map();
+  const track=async file=>{if(!probed.has(file))probed.set(file,await probeEntry(file));};
+  const user=path.join(home,'.claude'),rules=[],capabilities=new Map(),settings=[],warnings=[];
+  const rule=ruleLoader(home,rules,track);
+  async function config(file){await track(file);const text=await textFile(file);if(text===null)return;const value=JSON.parse(text);if(!value||typeof value!=='object'||Array.isArray(value))error('INVALID_SETTINGS','Expected an object: '+file);settings.push({path:file,sha256:sha(text),value});}
   async function catalog(dir,kind){
+    await track(dir);
     const entries=await fs.readdir(dir,{withFileTypes:true}).catch(e=>e.code==='ENOENT'?[]:Promise.reject(e));
-    for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))){let file;if(kind==='skill')file=path.join(dir,entry.name,'SKILL.md');else if(entry.name.endsWith('.md'))file=path.join(dir,entry.name);else continue;
-      let text;try{text=await textFile(file);}catch(e){if(e.code==='ENOTDIR')continue;throw e;}if(text===null)continue;
+    const ordered=entries.sort((a,b)=>a.name.localeCompare(b.name));
+    const items=await Promise.all(ordered.map(async entry=>{
+      let file;if(kind==='skill'){if(!entry.isDirectory()&&!entry.isSymbolicLink())return null;file=path.join(dir,entry.name,'SKILL.md');}else if(entry.name.endsWith('.md'))file=path.join(dir,entry.name);else return null;
+      await track(file);
+      let text;try{text=await textFile(file);}catch(e){if(e.code==='ENOTDIR')return null;throw e;}if(text===null)return null;
       const {meta}=frontmatter(text),name=typeof meta.name==='string'?meta.name:(kind==='skill'?entry.name:path.basename(entry.name,'.md'));
       const actual=await fs.realpath(file),id=kind+':'+name;
-      capabilities.set(id,{id,kind,name,description:typeof meta.description==='string'?meta.description:'',path:actual,root:path.dirname(actual),sha256:sha(text),disableModelInvocation:meta['disable-model-invocation']===true,metadata:meta});
-    }
+      return [id,{id,kind,name,description:typeof meta.description==='string'?meta.description:'',path:actual,root:path.dirname(actual),sha256:sha(text),disableModelInvocation:meta['disable-model-invocation']===true,metadata:meta}];
+    }));
+    for(const item of items)if(item)capabilities.set(item[0],item[1]);
   }
-  await rule(path.join(user,'CLAUDE.md'),cwd);for(const file of await markdownFiles(path.join(user,'rules')))await rule(file,cwd);
-  await config(path.join(user,'settings.json'));await config(path.join(user,'settings.local.json'));
+  await rule(path.join(user,'CLAUDE.md'),cwd);for(const file of await markdownFiles(path.join(user,'rules'),new Set(),track))await rule(file,cwd);
+  await Promise.all([config(path.join(user,'settings.json')),config(path.join(user,'settings.local.json'))]);
   for(const [dir,kind] of [['skills','skill'],['commands','command'],['agents','agent']])await catalog(path.join(user,dir),kind);
   const parents=[];for(let dir=cwd;;dir=path.dirname(dir)){parents.unshift(dir);if(path.dirname(dir)===dir)break;}
   for(const dir of parents){
     for(const name of ['AGENTS.md','CLAUDE.md','CLAUDE.local.md','.claude/CLAUDE.md'])await rule(path.join(dir,name),dir);
-    for(const file of await markdownFiles(path.join(dir,'.claude','rules')))await rule(file,dir);
+    for(const file of await markdownFiles(path.join(dir,'.claude','rules'),new Set(),track))await rule(file,dir);
     // Native project settings belong to the selected project, not arbitrary ancestor projects.
-    if(dir===cwd){await config(path.join(dir,'.claude','settings.json'));await config(path.join(dir,'.claude','settings.local.json'));}
+    if(dir===cwd){await Promise.all([config(path.join(dir,'.claude','settings.json')),config(path.join(dir,'.claude','settings.local.json'))]);}
     for(const [sub,kind] of [['skills','skill'],['commands','command'],['agents','agent']])await catalog(path.join(dir,'.claude',sub),kind);
   }
   const permissions={allow:[],ask:[],deny:[]},hooks={},unsupportedHooks={},env={};let defaultMode,disableAllHooks=false;
@@ -82,6 +146,9 @@ export async function projectEnvironment(cwd,{home=os.homedir()}={}){
   for(const c of capabilities.values())for(const key of ['allowed-tools','model','context','agent','hooks','memory','isolation','permissionMode','tools','disallowedTools'])if(c.metadata[key]!==undefined)warnings.push({path:c.path,key,blocking:key!=='model',reason:key==='model'?'The native model preference is not automatically applied by the bridge.':'This execution/permission option is not implemented; invocation stops rather than silently dropping it. Use explicit supported local execution/delegation.'});
   const result={cwd,home,rules,capabilities:[...capabilities.values()],settings:settings.map(({path,sha256})=>({path,sha256})),permissions,hooks,unsupportedHooks,disableAllHooks,env,defaultMode,warnings};
   result.fingerprint=sha(JSON.stringify({...result,env:Object.keys(env).sort()}));
+  deepFreeze(result);
+  if(envCache.size>=32)envCache.delete(envCache.keys().next().value);
+  envCache.set(cacheKey,{probes:[...probed.entries()],result});
   return result;
 }
 export async function applicableRules(environment,target='.'){
@@ -114,7 +181,18 @@ export async function capability(environment,id,relative){
 export function operation(request,cwd){
   if(request.action==='mcp-call')return mcpOperation(request);
   if(request.action==='isolation'){const mutating=request.operation!=='status',command='windows-workspace isolation '+(request.operation??'');return {tool:mutating?'Bash':'Read',command,file:cwd,mutating,input:mutating?{command}:{file_path:cwd}};}
-  const action=request.action,argv=request.argv??[];const mutatingAgent=action==='agent'&&((argv[0]==='delegate'&&argv[1]==='start')||(argv[0]==='thread'&&['send','cancel'].includes(argv[1])));
+  const action=request.action,argv=request.argv??[];
+  let mutatingAgent=false;
+  if(action==='agent'){
+    const scanned=scanAgentArgv(argv);
+    const cmd=scanned.positionals[0]?.value,sub=scanned.positionals[1]?.value,sub2=scanned.positionals[2]?.value;
+    mutatingAgent=!scanned.help&&(
+      (cmd==='delegate'&&sub==='start')||
+      (cmd==='thread'&&['send','cancel','answer'].includes(sub))||
+      (cmd==='thread'&&sub==='export'&&(scanned.options.get('--out')?.length??0)>0)||
+      (cmd==='group'&&(sub==='post'||(sub==='memory'&&sub2==='update')||(sub==='member'&&sub2==='rebind')))
+    );
+  }
   const tool=({read:'Read',list:'Glob',search:'Grep',write:'Write',edit:'Edit',run:'Bash',agent:'Agent',capability:'Skill',media:'Read'})[action]??'Read';
   const command=request.script??(request.executable?[request.executable,...(request.args??[])].join(' '):'');
   const file=typeof request.path==='string'?path.resolve(cwd,request.path):cwd;
@@ -133,7 +211,11 @@ export function permissionDecision(environment,request,mode='default'){
   if(mode==='plan'&&op.mutating)return {decision:'deny',reason:'Plan mode permits inspection only. Switch mode before writes, programs, cancellation or delegation.'};
   const matches=entry=>{const compiled=permissionMatcher(entry),m=compiled.match;if(!m)return false;const [,tool,pattern]=m;if(tool!==op.tool&&tool!=='*'&&!(op.tool.startsWith('mcp__')&&(tool===op.tool.split('__').slice(0,2).join('__')||(compiled.tool??=picomatch(tool))(op.tool))))return false;if(pattern===undefined)return true;
     if(op.tool==='Bash')return pattern.endsWith(':*')?(op.command===pattern.slice(0,-2)||op.command.startsWith(pattern.slice(0,-2)+' ')):(compiled.command??=picomatch(pattern,{dot:true}))(op.command);
-    if(op.tool==='Agent'||op.tool==='Skill')return (compiled.capability??=picomatch(pattern))(request.id??request.argv?.[request.argv.indexOf('--harness')+1]??'');
+    if(op.tool==='Agent'||op.tool==='Skill'){
+      let target=request.id;
+      if(!target&&Array.isArray(request.argv)){try{target=optionValue(request.argv,'--harness')??optionValue(request.argv,'--role');}catch{target='';}}
+      return (compiled.capability??=picomatch(pattern))(target??'');
+    }
     const candidate=pattern.startsWith('//')?slash(op.file):slash(path.relative(entry.base,op.file));return (compiled.file??=picomatch(pattern.replace(/^\/\//,'').replace(/^\//,'').replace(/^\.\//,''),{dot:true,nocase:true}))(candidate);
   };
   for(const kind of ['deny','ask','allow']){const matched=environment.permissions[kind].find(matches);if(matched)return {decision:kind,reason:kind+' rule '+matched.pattern+' in '+matched.source};}

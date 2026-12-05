@@ -17,12 +17,24 @@ for file in [*PLUGIN.glob('*.mjs'), *(PLUGIN / 'runtime').glob('*.mjs'), *REMOTE
     if not file.name.startswith(('test-', 'benchmark-')):
         subprocess.run([node, '--check', str(file)], check=True, cwd=ROOT)
 
-# The optional Desktop extension ships separately but must stay loadable.
+# The optional Host extension ships separately but must stay loadable across Desktop and Web.
 EXTENSION = ROOT / 'extension'
 extension = json.loads((EXTENSION / 'manifest.json').read_text(encoding='utf-8'))
-if extension.get('manifestVersion') != 1 or extension.get('desktopApi') != 1:
-    raise SystemExit('extension/manifest.json must target manifestVersion 1 and desktopApi 1')
-for resource in (extension['desktop']['script'], extension['desktop']['style'], extension['backend']['script']):
+if extension.get('manifestVersion') != 2:
+    raise SystemExit('extension/manifest.json must target manifestVersion 2')
+ext_resources = []
+for section in ('page', 'widget', 'desktop', 'web', 'backend'):
+    entry = extension.get(section)
+    if not entry:
+        continue
+    if entry.get('apiVersion') != 1:
+        raise SystemExit(f'extension/manifest.json {section}.apiVersion must be 1')
+    for key in ('entry', 'script', 'style'):
+        if key in entry:
+            ext_resources.append(entry[key])
+if not ext_resources:
+    raise SystemExit('extension/manifest.json must declare at least one entry')
+for resource in dict.fromkeys(ext_resources):
     file = EXTENSION / resource
     if not file.is_file():
         raise SystemExit('Missing extension file: extension/' + resource)
@@ -53,8 +65,12 @@ if (PLUGIN / 'transport-streams.mjs').read_bytes() != (REMOTE / 'transport-strea
 deploy = (INSTALLER / 'deploy-transaction.py').read_text(encoding='utf-8')
 names = re.search(r"names=\(([^)]*)\)", deploy).group(1)
 for name in re.findall(r"'([^']+)'", names):
-    if not (REMOTE / name).is_file():
+    remote_file = REMOTE / name
+    if not remote_file.is_file():
         raise SystemExit('Installer copies a missing remote file: remote/' + name)
+    raw = remote_file.read_bytes()
+    if b'\r' in raw or raw.startswith(b'\xef\xbb\xbf'):
+        raise SystemExit('Remote file must use LF without UTF-8 BOM: remote/' + name)
 
 # Remote metadata is generated from these same source files during deployment.
 for name in ('bridge-manifest.json','workspace-request-schema.json'):
