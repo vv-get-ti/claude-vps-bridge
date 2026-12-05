@@ -6,7 +6,7 @@ Claude Code 的原生会话保存在 VPS 上。插件提供一个管理入口，
 
 ## 安装界面扩展（可选）
 
-不装扩展也不影响桥接的任何功能。扩展 0.3.1（`manifestVersion: 2`）需要 CodexHost 0.24.0 或更新版本（Web/独立桌面壳的原生右侧栏标签页需要 0.35.0 或更新版本），以及插件 0.16.0 或更新版本。
+不装扩展也不影响桥接的任何功能。扩展 0.3.2（`manifestVersion: 2`）需要 CodexHost 0.24.0 或更新版本（Web/独立桌面壳的原生右侧栏标签页需要 0.35.0 或更新版本），以及插件 0.16.0 或更新版本。
 
 1. 打开 CodexHost Console 的 **扩展** 页，选择从 GitHub 链接安装，填入本仓库 `extension` 目录的链接，例如 `https://github.com/vv-get-ti/claude-vps-bridge/tree/main/extension`；也可以把 `extension` 目录打成 zip 上传。
 2. 安装后在同一页启用 **Claude VPS 会话管理**。启用和更新不需要重启 Desktop。

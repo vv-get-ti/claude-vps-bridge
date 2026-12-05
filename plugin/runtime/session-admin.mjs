@@ -58,6 +58,15 @@ export async function listBindings(state){
 function onRoute(config,route,command,request,{spawnProcess,timeoutMs,mutating}){
   return new Promise((resolve,reject)=>{
     const env={...process.env};for(const key of Object.keys(env))if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key))delete env[key];
+    if(process.platform==='win32'){
+      const sysRoot=env.SystemRoot||env.WINDIR||'C:\\Windows';
+      const drive=env.SystemDrive||(path.win32.parse(sysRoot).root.replace(/\\$/,'')||'C:');
+      env.SystemRoot??=sysRoot;
+      env.WINDIR??=sysRoot;
+      env.SystemDrive??=drive;
+      env.ProgramData??=drive+'\\ProgramData';
+      env.COMSPEC??=path.win32.join(sysRoot,'system32','cmd.exe');
+    }
     const child=spawnProcess(config.sshExecutable,route.args(command,{connectTimeout:10}),{env,windowsHide:true,stdio:['pipe','pipe','pipe']});
     let sent=false,settled=false,size=0,stderr='';const chunks=[];
     const finish=(value,error)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};

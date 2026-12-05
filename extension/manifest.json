@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "claude-vps-sessions",
   "name": { "en": "Claude VPS Sessions", "zh-CN": "Claude VPS 会话管理" },
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": {
     "en": "Manage Claude Code sessions and storage on the VPS used by Claude VPS Bridge on Desktop and Web, with a slot-free floating connection status widget.",
     "zh-CN": "在 Desktop 与 Web 两端管理 Claude VPS Bridge 所用 VPS 上的 Claude Code 会话与存储，并提供不冲突的悬浮连接状态挂件。"

@@ -36,6 +36,22 @@ function deriveDataRoot(extensionDir){
   return path.resolve(extensionDir,'..','..');
 }
 
+function childEnv(){
+  const env={...process.env,NODE_OPTIONS:undefined};
+  if(process.platform==='win32'){
+    // CodexHost's ExtensionBackendProcess uses a minimal env allow-list that omits
+    // ProgramData/COMSPEC, which Windows OpenSSH (ssh.exe) requires to initialize.
+    const sysRoot=env.SystemRoot||env.WINDIR||'C:\\Windows';
+    const drive=env.SystemDrive||(path.win32.parse(sysRoot).root.replace(/\\$/,'')||'C:');
+    env.SystemRoot??=sysRoot;
+    env.WINDIR??=sysRoot;
+    env.SystemDrive??=drive;
+    env.ProgramData??=drive+'\\ProgramData';
+    env.COMSPEC??=path.win32.join(sysRoot,'system32','cmd.exe');
+  }
+  return env;
+}
+
 export async function activate(ctx){
   const jobs=new Map();
   let mutation=null;
@@ -56,7 +72,7 @@ export async function activate(ctx){
 
   function run(file,request){
     const job={id:randomUUID(),method:request.method,state:'running',startedAt:Date.now(),endedAt:0,text:'',error:null};
-    const child=spawn(process.execPath,[file],{cwd:path.dirname(file),stdio:['pipe','pipe','ignore'],windowsHide:true,env:{...process.env,NODE_OPTIONS:undefined}});
+    const child=spawn(process.execPath,[file],{cwd:path.dirname(file),stdio:['pipe','pipe','ignore'],windowsHide:true,env:childEnv()});
     const chunks=[];let size=0,overflow=false;
     const finish=(state,error=null)=>{
       if(job.state!=='running')return;
