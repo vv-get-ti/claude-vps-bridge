@@ -25,9 +25,10 @@
 - 只读工具预取与直连 Hook：允许执行的 `read` / `list` / `search` / `info` / `batch` 在 `PreToolUse` 权限预检同一次往返内预取结果（受写操作代际隔离与单次消费保护，配置 `PostToolUse` / `PostToolUseFailure` 钩子时自动跳过），实际工具执行命中本地缓冲零网络往返；`workspace-guard.py` 直接走 Unix 域套接字发预检，省去嵌套启动 Python 子进程。
 - 本机热点缓存与长连接预热：`projectEnvironment` 改为并发扫描并基于文件/目录校验缓存（热命中约 2 ms，规则增删改立即失效）；缓存 `Export-CodexHostBridgeContext.ps1` 与 30 秒只读健康检查；通过 CodexHost 0.35.1 官方 `warmup` 钩子静默预热 SSH 长连接并缓存 5 分钟健康检查。
 
-**可选扩展（0.3.0）**
+**可选扩展（0.3.1）**
 
-- 扩展升级至 `0.3.0`（`manifestVersion: 2`），管理页面同时支持 CodexHost Desktop 设置页与 Web 插件工作区，并在 Web 与独立桌面壳提供原生右侧栏 **VPS 会话** 标签页入口。
+- 扩展升级至 `0.3.1`（`manifestVersion: 2`）：移除独占槽位 `sidebar.thread-badge` 与旧版 Desktop DOM 注入，彻底消除与「侧栏委派树」等扩展的槽位冲突；改用跨端主窗口挂件 `widget`（可拖动、可折叠、可在设置中开关）在 Desktop 与 Web 同时展示 VPS 连接状态与当前线路。
+- 管理页面同时支持 CodexHost Desktop 设置页与 Web 插件工作区，并在 Web 与独立桌面壳提供原生右侧栏 **VPS 会话** 标签页入口。
 
 ## 0.16.0 · 2026-11-21
 

@@ -1,0 +1,124 @@
+/* Floating connection status pill for Claude VPS Sessions (Shadow DOM, zero slot conflict). */
+.cvbw {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--cx-page-text, #18181b);
+}
+.cvbw[hidden] { display: none; }
+.cvbw[data-theme="dark"] {
+  --cvbw-bg: var(--cx-page-surface, rgba(28, 28, 32, 0.92));
+  --cvbw-border: var(--cx-page-border, rgba(255, 255, 255, 0.14));
+  --cvbw-text: var(--cx-page-text, #f4f4f5);
+  --cvbw-muted: var(--cx-page-text-muted, #a1a1aa);
+  --cvbw-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --cvbw-btn-hover: rgba(255, 255, 255, 0.09);
+}
+.cvbw[data-theme="light"] {
+  --cvbw-bg: var(--cx-page-surface, rgba(255, 255, 255, 0.94));
+  --cvbw-border: var(--cx-page-border, rgba(24, 24, 27, 0.12));
+  --cvbw-text: var(--cx-page-text, #18181b);
+  --cvbw-muted: var(--cx-page-text-muted, #71717a);
+  --cvbw-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  --cvbw-btn-hover: rgba(24, 24, 27, 0.06);
+}
+.cvbw-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--cvbw-border);
+  background: var(--cvbw-bg);
+  color: var(--cvbw-text);
+  box-shadow: var(--cvbw-shadow);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: grab;
+  user-select: none;
+  font: inherit;
+  font-weight: 500;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+.cvbw-pill:hover { border-color: var(--cx-page-accent, #2563eb); }
+.cvbw-pill:active { cursor: grabbing; }
+.cvbw-pill-text { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cvbw-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: #9ca3af;
+}
+.cvbw-dot-ok { background: #10a37f; box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.22); }
+.cvbw-dot-warn { background: #d97706; box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.24); }
+.cvbw-dot-bad { background: #dc2626; box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.24); }
+.cvbw-dot-idle { background: #9ca3af; }
+.cvbw-card {
+  pointer-events: auto;
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  padding: 12px;
+  border-radius: var(--cx-page-radius, 12px);
+  border: 1px solid var(--cvbw-border);
+  background: var(--cvbw-bg);
+  color: var(--cvbw-text);
+  box-shadow: var(--cvbw-shadow);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cvbw-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cvbw-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cvbw-title { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cvbw-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.cvbw-badge-ok { color: #059669; background: rgba(16, 163, 127, 0.14); }
+.cvbw-badge-warn { color: #d97706; background: rgba(217, 119, 6, 0.15); }
+.cvbw-badge-bad { color: #dc2626; background: rgba(220, 38, 38, 0.15); }
+.cvbw-badge-idle { color: var(--cvbw-muted); background: rgba(161, 161, 170, 0.15); }
+.cvbw-body { display: flex; flex-direction: column; gap: 4px; color: var(--cvbw-muted); font-size: 11.5px; word-break: break-word; }
+.cvbw-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--cvbw-border);
+}
+.cvbw-btn {
+  appearance: none;
+  border: 1px solid var(--cvbw-border);
+  background: transparent;
+  color: var(--cvbw-text);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.cvbw-btn:hover:not(:disabled) { background: var(--cvbw-btn-hover); }
+.cvbw-btn:disabled { opacity: 0.55; cursor: default; }
+.cvbw-btn-ghost { border-color: transparent; color: var(--cvbw-muted); }
+.cvbw-btn-ghost:hover:not(:disabled) { color: var(--cvbw-text); }
