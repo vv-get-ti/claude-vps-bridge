@@ -1,6 +1,6 @@
-<p align="center">
-  <img src="plugin/icon.svg" width="84" height="84" alt="Claude VPS Bridge">
-</p>
+<div align="center">
+
+<img src="plugin/icon.svg" width="84" height="84" alt="Claude VPS Bridge">
 
 <h1 align="center">Claude VPS Bridge</h1>
 
@@ -24,6 +24,8 @@
   <a href="#文档地图">文档地图</a> ·
   <a href="#交流与反馈">交流群</a>
 </p>
+
+</div>
 
 ---
 
@@ -80,14 +82,15 @@ CC使用配置、VPS 隔离实践、AI使用分享或问题交流，欢迎加入
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/community-qq.png" width="240" alt="蔚灵AI交流群 QQ群二维码"><br>
+    <td align="center" valign="top" width="450">
+      <img src="docs/assets/community-qq.png" height="320" alt="蔚灵AI交流群 QQ群二维码"><br>
       <strong>QQ 交流群：868912164</strong><br>
       <a href="https://qm.qq.com/q/o5UsgAevde">点击加入群聊【蔚灵AI交流群】</a>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/community-wechat.png" width="240" alt="蔚灵AI交流群 微信群二维码"><br>
-      <strong>微信交流群：蔚灵AI交流群</strong>
+    <td align="center" valign="top" width="450">
+      <img src="docs/assets/community-wechat.png" height="320" alt="蔚灵AI交流群 微信群二维码"><br>
+      <strong>微信交流群：蔚灵AI交流群</strong><br>
+      <span>微信扫一扫加入群聊</span>
     </td>
   </tr>
 </table>
@@ -96,7 +99,9 @@ CC使用配置、VPS 隔离实践、AI使用分享或问题交流，欢迎加入
 
 Windows 本机插件通过主动发起的 SSH 连接 VPS 上的官方 Claude Code（无需开启 Windows SSH 服务）。Claude 发起工具请求后，由本机在选中的项目目录内执行，并将结果传回 VPS 原会话。
 
-![Claude VPS Bridge 架构：Claude Code 在 VPS 运行，通过 SSH 调用 Windows 本机文件与工具](docs/assets/architecture.svg)
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Claude VPS Bridge 架构：Claude Code 在 VPS 运行，通过 SSH 调用 Windows 本机文件与工具">
+</p>
 
 项目源码与生成结果始终保存在 Windows；登录凭据与原生聊天记录保存在 VPS。更多实现细节见 [架构与数据边界](docs/ARCHITECTURE.md)。
 
