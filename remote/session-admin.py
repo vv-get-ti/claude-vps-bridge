@@ -353,7 +353,7 @@ def dispatch(request):
         require(params == {}, 'INVALID_ARGUMENT')
         return list_relays()
     if method == 'sessions.list':
-        require(params['scope'] in ('active', 'archived'), 'INVALID_ARGUMENT')
+        require(params['scope'] in ('active', 'archived', 'all'), 'INVALID_ARGUMENT')
         return list_sessions(params)
     require(method in ('sessions.archive', 'sessions.restore', 'sessions.delete'), 'INVALID_ARGUMENT')
     require(isinstance(params['items'], list) and 0 < len(params['items']) <= 200, 'INVALID_ARGUMENT')
