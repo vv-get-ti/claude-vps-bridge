@@ -1,5 +1,6 @@
 // Cross-platform management page for Claude VPS Sessions (Desktop & Web).
-// Targets CodexHost Host Extension Page API v1 and talks only to backend.mjs.
+// Porcelain Teal × Terracotta UI with zero-spawn instant local status, real SSH
+// latency probing (bridge.probe), and stale-while-revalidate instant first paint.
 const REASONS={
   'zh-CN':{'dns-failed':'域名解析失败','connection-refused':'连接被拒绝','connection-timeout':'连接超时','network-unreachable':'网络不可达',
     'host-key-mismatch':'主机密钥不匹配','auth-failed':'认证失败','socks-failed':'SOCKS 代理失败','cloudflared-error':'cloudflared 出错',
@@ -10,12 +11,15 @@ const REASONS={
 };
 const TEXT={
   'zh-CN':{
-    title:'VPS 会话',description:'管理 VPS 上 Claude Code 的会话与存储。归档的会话可以恢复，永久删除只在归档中提供；正在运行或无法确认已停止的会话不会被处理。',
-    active:'会话',archived:'归档',storage:'存储清理',refresh:'刷新',refreshing:'正在刷新…',loading:'正在读取 VPS…',working:'正在处理…',
-    connection:'连接',usage:'占用',
+    title:'VPS 会话',description:'管理 VPS 上 Claude Code 的会话与存储。归档可恢复，永久删除仅在归档提供；运行中或无法确认已停止的会话不会被处理。',
+    active:'会话',archived:'归档',storage:'存储清理',refresh:'刷新列表',refreshing:'刷新中…',probe:'立即测速',probing:'测速中…',
+    loading:'正在读取 VPS…',working:'正在处理…',
+    metricLatency:'实测延迟',metricSessions:'活动会话',metricClaude:'Claude Code',
+    readyLatency:'待机就绪',probePrompt:'点击「立即测速」验证 VPS 实时连通与延迟',
     allProjects:'全部项目',unmapped:'未对应 Windows 项目',search:'搜索标题、项目或 ID',anyAge:'任意时间',olderThan:n=>'超过 '+n+' 天未活动',
     selectAll:'全选当前筛选结果',empty:'没有符合条件的会话。',noTitle:'（无标题）',
-    storageLine:(a,b,c)=>'活动 '+a+' · 归档 '+b+' · 桥接缓存 '+c,
+    storageLine:(a,b,c)=>'活动 '+a+' · 归档 '+b+' · 缓存 '+c,
+    sessionCount:n=>n+' 个',
     running:'运行中',unknown:'状态未知',bound:'已关联聊天',maybeBound:'可能关联聊天',
     phase:{archiving:'归档未完成',restoring:'恢复未完成',deleting:'删除未完成'},resume:'继续',
     notSelectable:'正在运行或无法确认已停止，不能操作',
@@ -35,11 +39,15 @@ const TEXT={
     resultDone:n=>n+' 个已完成',resultFailed:n=>n+' 个未处理',resultUnknown:n=>n+' 个结果未知',
     unknownHint:'结果未知的项没有自动重试。列表已刷新，请按其中显示的状态决定下一步。',dismiss:'关闭',
     days:n=>n+' 天前',hours:n=>n+' 小时前',minutes:n=>n+' 分钟前',now:'刚刚',inMinutes:n=>n+' 分钟后',
-    conn:{connected:'已连接',reconnecting:'正在重连',unavailable:'连接不可用',unknown:'连接状态未知',stale:'新版本待生效'},
-    unknownConnHint:'当前没有活动连接，或状态记录已过期。',staleHint:'已安装新版本，执行 codexhost stop 后重新打开 CodexHost 生效。',
+    conn:{connected:'已连接',ready:'已就绪',reconnecting:'正在重连',unavailable:'连接不可用',unknown:'未检测',stale:'新版本待生效'},
+    readyConnHint:'插件已激活，当前无进行中的会话；点「立即测速」实时验证链路。',
+    unknownConnHint:'尚未检测到活动连接，点击「立即测速」验证 VPS 连通性。',
+    staleHint:'已安装新版本，执行 codexhost stop 后重新打开 CodexHost 生效。',
     route:(n,k)=>'线路 '+n+(k&&k!==n?'（'+k+'）':''),mismatch:'实际入口与线路不一致',
-    switched:(a,b,r,w)=>'最近切换：'+(a||'?')+' → '+(b||'?')+(r?'（'+r+'）':'')+'，'+w,
-    claude:'Claude Code',checking:'正在检查版本…',upToDate:'已是最新',updateTo:v=>'可更新到 '+v,latestUnknown:'无法获取最新版本',update:'更新',
+    switched:(a,b,r,w)=>'最近切换：'+(a||'?')+' → '+(b||'?')+(r?'（'+r+'）':'')+' · '+w,
+    probedAt:w=>'实测于 '+w,
+    probeFailed:r=>'连通失败'+(r?'（'+r+'）':''),
+    checking:'检查中…',upToDate:'已是最新',updateTo:v=>'可更新 '+v,latestUnknown:'版本未知',update:'更新',
     updated:(a,b)=>'已从 '+a+' 更新到 '+b+'。',updateUnknown:'更新结果未确认，请重新检查版本。',updateChanged:v=>'检测到更新版本 '+v+'，请重新确认后再更新。',
     totals:(a,b)=>'可清理：VPS '+a+' · Windows '+b,storageEmpty:'没有需要清理的数据。',
     kinds:{'session-claim':'会话绑定记录','prompt-cache':'提示词缓存','context-notice':'上下文通知记录',presentation:'展示记录',media:'图片缓存',
@@ -49,12 +57,15 @@ const TEXT={
     relayCurrent:'当前连接',relaySessions:n=>n+' 个会话',relayRequests:n=>n+' 个请求',relayIdle:'空闲 ',relayBusy:'活动中',relayExpires:'将在 ',relayExpiresTail:'自动退出',noRelays:'没有运行中的 relay。',
   },
   en:{
-    title:'VPS Sessions',description:'Manage Claude Code sessions and storage on the VPS. Archived sessions can be restored; permanent deletion is only offered in the archive. Running sessions, or sessions not confirmed stopped, are never touched.',
-    active:'Sessions',archived:'Archive',storage:'Storage',refresh:'Refresh',refreshing:'Refreshing…',loading:'Reading the VPS…',working:'Working…',
-    connection:'Connection',usage:'Usage',
+    title:'VPS Sessions',description:'Manage Claude Code sessions and storage on the VPS. Archived sessions can be restored; permanent deletion is only in the archive. Running or unconfirmed sessions are never touched.',
+    active:'Sessions',archived:'Archive',storage:'Storage',refresh:'Refresh',refreshing:'Refreshing…',probe:'Test link',probing:'Testing…',
+    loading:'Reading the VPS…',working:'Working…',
+    metricLatency:'Live latency',metricSessions:'Active sessions',metricClaude:'Claude Code',
+    readyLatency:'Standby',probePrompt:'Click "Test link" to verify live SSH reachability & RTT',
     allProjects:'All projects',unmapped:'No Windows project',search:'Search title, project or ID',anyAge:'Any time',olderThan:n=>'Inactive for over '+n+' days',
     selectAll:'Select all filtered',empty:'No sessions match.',noTitle:'(untitled)',
-    storageLine:(a,b,c)=>'Active '+a+' · Archive '+b+' · Bridge cache '+c,
+    storageLine:(a,b,c)=>'Active '+a+' · Archive '+b+' · Cache '+c,
+    sessionCount:n=>String(n),
     running:'Running',unknown:'State unknown',bound:'Linked chat',maybeBound:'May be linked',
     phase:{archiving:'Archive incomplete',restoring:'Restore incomplete',deleting:'Delete incomplete'},resume:'Continue',
     notSelectable:'Running or not confirmed stopped',
@@ -74,11 +85,15 @@ const TEXT={
     resultDone:n=>n+' done',resultFailed:n=>n+' not processed',resultUnknown:n=>n+' unknown',
     unknownHint:'Unknown outcomes were not retried. The list was refreshed; decide from the state it shows.',dismiss:'Dismiss',
     days:n=>n+' d ago',hours:n=>n+' h ago',minutes:n=>n+' min ago',now:'just now',inMinutes:n=>'in '+n+' min',
-    conn:{connected:'Connected',reconnecting:'Reconnecting',unavailable:'Unavailable',unknown:'Connection unknown',stale:'Update pending'},
-    unknownConnHint:'No active connection, or the status record is stale.',staleHint:'A newer version is installed. Run codexhost stop and reopen CodexHost.',
+    conn:{connected:'Connected',ready:'Ready',reconnecting:'Reconnecting',unavailable:'Unavailable',unknown:'Not checked',stale:'Update pending'},
+    readyConnHint:'Plugin active in standby; click "Test link" to verify live reachability.',
+    unknownConnHint:'No active link recorded yet; click "Test link" to verify VPS connectivity.',
+    staleHint:'A newer version is installed. Run codexhost stop and reopen CodexHost.',
     route:(n,k)=>'Route '+n+(k&&k!==n?' ('+k+')':''),mismatch:'Observed ingress differs from the route',
-    switched:(a,b,r,w)=>'Last switch: '+(a||'?')+' → '+(b||'?')+(r?' ('+r+')':'')+', '+w,
-    claude:'Claude Code',checking:'Checking version…',upToDate:'Up to date',updateTo:v=>'Update to '+v+' available',latestUnknown:'Latest version unknown',update:'Update',
+    switched:(a,b,r,w)=>'Last switch: '+(a||'?')+' → '+(b||'?')+(r?' ('+r+')':'')+' · '+w,
+    probedAt:w=>'Tested '+w,
+    probeFailed:r=>'Unreachable'+(r?' ('+r+')':''),
+    checking:'Checking…',upToDate:'Up to date',updateTo:v=>'Update '+v,latestUnknown:'Unknown',update:'Update',
     updated:(a,b)=>'Updated from '+a+' to '+b+'.',updateUnknown:'Update outcome unconfirmed; check the version again.',updateChanged:v=>'Newer version '+v+' is available; please confirm again.',
     totals:(a,b)=>'Reclaimable: VPS '+a+' · Windows '+b,storageEmpty:'Nothing to clean up.',
     kinds:{'session-claim':'Session binding','prompt-cache':'Prompt cache','context-notice':'Context notice',presentation:'Presentation record',media:'Image cache',
@@ -88,11 +103,12 @@ const TEXT={
     relayCurrent:'Current',relaySessions:n=>n+' session(s)',relayRequests:n=>n+' request(s)',relayIdle:'Idle ',relayBusy:'Busy',relayExpires:'Exits ',relayExpiresTail:'',noRelays:'No relays running.',
   },
 };
-const BATCH=200,POLL_MS=600;
+const BATCH=200;
 const PHASE_METHOD={archiving:'sessions.archive',restoring:'sessions.restore',deleting:'sessions.delete'};
 const SVG='http://www.w3.org/2000/svg';
 const ICONS={
   refresh:[['path',{d:'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8'}],['path',{d:'M21 3v5h-5'}],['path',{d:'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16'}],['path',{d:'M8 16H3v5'}]],
+  zap:[['path',{d:'M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z'}]],
   archive:[['rect',{width:'20',height:'5',x:'2',y:'3',rx:'1'}],['path',{d:'M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8'}],['path',{d:'M10 12h4'}]],
   restore:[['path',{d:'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'}],['path',{d:'M3 3v5h5'}]],
   trash:[['path',{d:'M3 6h18'}],['path',{d:'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6'}],['path',{d:'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2'}],['line',{x1:'10',x2:'10',y1:'11',y2:'17'}],['line',{x1:'14',x2:'14',y1:'11',y2:'17'}]],
@@ -102,9 +118,9 @@ const ICONS={
   search:[['circle',{cx:'11',cy:'11',r:'8'}],['path',{d:'m21 21-4.3-4.3'}]],
   server:[['rect',{width:'20',height:'8',x:'2',y:'2',rx:'2',ry:'2'}],['rect',{width:'20',height:'8',x:'2',y:'14',rx:'2',ry:'2'}],['line',{x1:'6',x2:'6.01',y1:'6',y2:'6'}],['line',{x1:'6',x2:'6.01',y1:'18',y2:'18'}]],
 };
-const TONE={ok:'success',warn:'warning',bad:'danger',idle:'neutral'};
+const TONE={ok:'success',ready:'info',warn:'warning',bad:'danger',idle:'neutral'};
 
-function icon(name,size=15){
+function icon(name,size=14){
   const svg=document.createElementNS(SVG,'svg');
   for(const [k,v] of Object.entries({class:'cvb-icon',width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'2','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,String(v));
   for(const [tag,attrs] of ICONS[name]||[]){const child=document.createElementNS(SVG,tag);for(const [k,v] of Object.entries(attrs))child.setAttribute(k,v);svg.append(child);}
@@ -124,7 +140,7 @@ function el(tag,props,...children){
   return node;
 }
 const badge=(tone,text)=>el('span',{class:'cvb-badge','data-tone':tone,text});
-const button=(variant,text,onclick,{iconName,disabled,action}={})=>el('button',{type:'button',class:'cvb-btn'+(variant?' cvb-btn--'+variant:''),disabled,'data-action':action,onclick},iconName?icon(iconName):null,text);
+const button=(variant,text,onclick,{iconName,disabled,action,sm}={})=>el('button',{type:'button',class:'cvb-btn'+(variant?' cvb-btn--'+variant:'')+(sm?' cvb-btn--sm':''),disabled,'data-action':action,onclick},iconName?icon(iconName,sm?13:14):null,text);
 const notice=(tone,iconName,text,...extra)=>el('div',{class:'cvb-status','data-tone':tone,role:tone==='danger'?'alert':'status'},icon(iconName,16),el('div',{class:'cvb-status__body'},el('span',{text}),extra));
 function bytes(n){
   if(!Number.isFinite(n))return '-';
@@ -145,14 +161,20 @@ function ago(t,iso){
 }
 const absolute=(locale,iso)=>{const d=new Date(iso);return Number.isFinite(d.getTime())?new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'}).format(d):'';};
 
+// Adaptive fast poll: 80ms -> 180ms -> 350ms cuts idle wait by ~500ms per RPC.
 async function call(backend,method,params,alive=()=>true){
   const {jobId}=await backend.invoke('start',{method,params});
   try{
-    let text='',offset=0;
+    let text='',offset=0,tries=0;
     for(;;){
       if(!alive())throw new Error('disposed');
       const reply=await backend.invoke('poll',{jobId,offset});
-      if(reply.state==='running'){await new Promise(resolve=>setTimeout(resolve,POLL_MS));continue;}
+      if(reply.state==='running'){
+        const delay=tries<4?80:tries<10?180:350;
+        tries++;
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        continue;
+      }
       if(reply.state==='failed')throw Object.assign(new Error(reply.error?.message||'failed'),{code:reply.error?.code});
       text+=reply.chunk;offset=reply.nextOffset;
       if(offset>=reply.total)return JSON.parse(text);
@@ -161,31 +183,42 @@ async function call(backend,method,params,alive=()=>true){
 }
 
 function describeStatus(status,locale){
-  if(!status)return null;
+  if(!status||status.found===false)return null;
   const t=TEXT[locale],reasons=REASONS[locale];
   const stale=status.activation?.state==='stale';
   const state=stale?'stale':status.connection?.state||'unknown';
-  const kind={connected:'ok',reconnecting:'warn',unavailable:'bad',stale:'warn'}[state]||'idle';
+  const kind={connected:'ok',ready:'ready',reconnecting:'warn',unavailable:'bad',stale:'warn'}[state]||'idle';
+  const route=status.route||{};
+  const rttMs=status.connection?.rttMs;
+  const pillParts=[t.conn[state]||t.conn.unknown];
+  if(route.name&&(state==='connected'||state==='ready'||state==='reconnecting'))pillParts.push(route.name);
+  if(Number.isFinite(rttMs)&&state==='connected')pillParts.push(rttMs+' ms');
   const details=[];
   if(stale)details.push(t.staleHint);
-  if(state==='unknown')details.push(t.unknownConnHint);
-  const route=status.route||{};
+  else if(state==='ready')details.push(t.readyConnHint);
+  else if(state==='unknown')details.push(t.unknownConnHint);
+  if(status.probe?.reachable===false){
+    const r=reasons[status.probe.reason]||status.probe.reason;
+    details.push(t.probeFailed(r));
+  }
   if(route.name)details.push(t.route(route.name,route.kind));
   if(route.match===false)details.push(t.mismatch);
   const sw=route.lastSwitch;
   if(sw?.at&&Date.now()-Date.parse(sw.at)<86400000)details.push(t.switched(sw.from,sw.to,reasons[sw.reason]||sw.reason,ago(t,sw.at)));
-  return {kind,label:t.conn[state]||t.conn.unknown,details};
+  if(status.probe?.checkedAt)details.push(t.probedAt(ago(t,status.probe.checkedAt)));
+  return {kind,state,rttMs,routeName:route.name,routeKind:route.kind,label:pillParts.join(' · '),details};
 }
 
-async function readMethods(backend,alive){
-  const reply=await call(backend,'info',{},alive);
-  return new Set(reply.ok?reply.result.methods||[]:[]);
+function resolveScheme(api){
+  if(api?.colorScheme==='dark'||api?.colorScheme==='light')return api.colorScheme;
+  return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches?'dark':'light';
 }
 
 export function mount(container,api){
   let locale=localeKey(api.locale||document.documentElement.lang||navigator.language);
+  let scheme=resolveScheme(api);
   let t=TEXT[locale];
-  const state={tab:'active',lists:{active:null,archived:null},loading:false,busy:false,error:null,
+  const state={tab:'active',lists:{active:null,archived:null},loading:false,probing:false,busy:false,error:null,
     selected:new Set(),project:'',query:'',age:0,dialog:null,report:null,
     methods:new Set(),status:null,claude:{loading:false,value:null,error:null,note:null},
     storage:{plan:null,relays:null}};
@@ -193,8 +226,10 @@ export function mount(container,api){
   const alive=()=>!disposed&&!api.signal?.aborted;
   const has=method=>state.methods.has(method);
   const run=(method,params)=>call(api.backend,method,params,alive);
-  const root=el('div',{class:'cvb'});
-  const dialog=el('dialog',{class:'cvb-dialog','aria-modal':'true'});
+  const iconUrl=typeof api.assets?.url==='function'?api.assets.url('images/icon.png'):null;
+
+  const root=el('div',{class:'cvb','data-theme':scheme});
+  const dialog=el('dialog',{class:'cvb-dialog','data-theme':scheme,'aria-modal':'true'});
   dialog.addEventListener('cancel',event=>{event.preventDefault();closeDialog();});
   container.replaceChildren(root,dialog);
 
@@ -218,17 +253,61 @@ export function mount(container,api){
     });
   }
 
+  // Zero-spawn < 1ms local status read
   async function loadStatus(){
+    try{
+      const local=await api.backend.invoke('status');
+      if(alive()&&local){state.status=local;render();return;}
+    }catch{}
     if(!has('bridge.status'))return;
-    try{const reply=await run('bridge.status',{});state.status=reply.ok?reply.result:null;}catch{state.status=null;}
+    try{const reply=await run('bridge.status',{});if(alive())state.status=reply.ok?reply.result:null;}catch{if(alive())state.status=null;}
     render();
   }
+
+  async function probeNow(){
+    if(state.probing)return;
+    state.probing=true;render();
+    try{
+      if(has('bridge.probe')){
+        await run('bridge.probe',{});
+      }else{
+        // Older plugin fallback: measure info/sessions.list live
+        await run('sessions.list',{scope:'active'});
+      }
+      await loadStatus();
+    }catch(error){
+      if(alive()){state.error=error.message;}
+    }finally{
+      state.probing=false;
+      if(alive())render();
+    }
+  }
+
+  async function hydrateFromCache(){
+    try{
+      const [cInfo,cActive,cArchived,cClaude]=await Promise.all([
+        api.backend.invoke('cached',{method:'info',params:{}}).catch(()=>null),
+        api.backend.invoke('cached',{method:'sessions.list',params:{scope:'active'}}).catch(()=>null),
+        api.backend.invoke('cached',{method:'sessions.list',params:{scope:'archived'}}).catch(()=>null),
+        api.backend.invoke('cached',{method:'claude.status',params:{}}).catch(()=>null),
+      ]);
+      if(!alive())return false;
+      let painted=false;
+      if(cInfo?.response?.ok){state.methods=new Set(cInfo.response.result.methods||[]);painted=true;}
+      if(cActive?.response?.ok){state.lists.active=cActive.response.result;painted=true;}
+      if(cArchived?.response?.ok){state.lists.archived=cArchived.response.result;painted=true;}
+      if(cClaude?.response?.ok){state.claude.value=cClaude.response.result;painted=true;}
+      if(painted)render();
+      return painted;
+    }catch{return false;}
+  }
+
   async function loadClaude(){
     if(!has('claude.status')||state.claude.loading)return;
     state.claude.loading=true;state.claude.error=null;render();
     try{const reply=await run('claude.status',{});if(reply.ok)state.claude.value=reply.result;else state.claude.error=reply.error?.message;}
     catch(error){if(alive())state.claude.error=error.message;}
-    finally{state.claude.loading=false;render();}
+    finally{state.claude.loading=false;if(alive())render();}
   }
   async function loadSessions(){
     const [active,archived]=await Promise.all(['active','archived'].map(scope=>run('sessions.list',{scope})));
@@ -322,13 +401,14 @@ export function mount(container,api){
       delete:[t.confirmDelete(d.rows.length,d.total),t.deleteHint],clean:[t.confirmClean(d.rows.length,d.total),t.cleanHint],
       update:[t.confirmUpdate(claude.installed,claude.latest),t.updateHint],
     }[d.kind];
-    const confirm=button(danger?'danger':'',t.actions[d.kind],()=>{
+    const confirm=button(danger?'danger':'clay',t.actions[d.kind],()=>{
       if(d.kind==='update')return void updateClaude();
       const method={archive:'sessions.archive',restore:'sessions.restore',delete:'sessions.delete',clean:'storage.clean'}[d.kind];
       void apply(method,d.rows,d.kind==='archive'&&d.bound>0?{confirmBound:true}:{});
     },{iconName:{archive:'archive',restore:'restore',delete:'trash',clean:'trash',update:'download'}[d.kind],disabled:needCheck&&!d.checked,action:'confirm'});
     const checkText=d.kind==='delete'?t.deleteCheck:d.kind==='clean'?t.cleanCheck:t.boundCheck(d.bound);
     const label=row=>(row.kind?(t.kinds[row.kind]||row.kind):(row.title||t.noTitle))+' · '+bytes(row.bytes);
+    dialog.dataset.theme=scheme;
     dialog.replaceChildren(
       el('h2',{text:copy[0]}),
       el('p',{class:danger?'cvb-dialog__warn':'',text:copy[1]}),
@@ -349,35 +429,49 @@ export function mount(container,api){
       el('button',{type:'button',class:'cvb-link',text:t.dismiss,onclick:()=>{state.report=null;render();}})));
   }
 
-  function renderOverview(){
+  function renderHero(){
     const view=describeStatus(state.status,locale);
-    const claude=state.claude,value=claude.value;
+    const tone=view?TONE[view.kind]:'neutral';
+    const claude=state.claude,cval=claude.value;
     const usage=(state.lists.active||state.lists.archived)?.storage;
-    const cells=[];
-    if(view)cells.push(el('div',{class:'cvb-overview__item',title:view.details.join('\n')},
-      el('span',{class:'cvb-overview__label',text:t.connection}),
-      el('div',{class:'cvb-overview__value'},badge(TONE[view.kind],view.label)),
-      view.details.length?el('span',{class:'cvb-overview__hint',text:view.details[0]}):null));
-    if(has('claude.status')){
-      let line,tag=null,action=null;
-      if(claude.loading&&!value)line=t.checking;
-      else if(value){
-        line=value.installed;
-        tag=value.updateAvailable?badge('warning',t.updateTo(value.latest)):value.latest?badge('success',t.upToDate):badge('neutral',t.latestUnknown);
-        const canUpdate=typeof value.canUpdate==='boolean'?value.canUpdate:value.method!=='unknown';
-        if(value.updateAvailable&&canUpdate&&has('claude.update'))
-          action=button('secondary',t.update,()=>openDialog('update'),{iconName:'download',disabled:state.busy,action:'update'});
-      }else line=claude.error||'-';
-      cells.push(el('div',{class:'cvb-overview__item'},
-        el('span',{class:'cvb-overview__label',text:t.claude}),
-        el('div',{class:'cvb-overview__value'},el('strong',{text:line}),tag,action),
-        claude.note?el('span',{class:'cvb-overview__hint',text:claude.note}):null));
+    const activeCount=state.lists.active?.sessions?.length;
+
+    const latencyVal=Number.isFinite(view?.rttMs)?view.rttMs+' ms':(view?.state==='ready'?t.readyLatency:view?.state==='connected'?t.conn.connected:'-');
+    const latencySub=view?.details?.[0]||t.probePrompt;
+
+    let claudeText=claude.loading&&!cval?t.checking:(cval?.installed||claude.error||'-');
+    let claudeTag=null,claudeBtn=null;
+    if(cval){
+      claudeTag=cval.updateAvailable?badge('warning',t.updateTo(cval.latest)):cval.latest?badge('success',t.upToDate):badge('neutral',t.latestUnknown);
+      const canUpdate=typeof cval.canUpdate==='boolean'?cval.canUpdate:cval.method!=='unknown';
+      if(cval.updateAvailable&&canUpdate&&has('claude.update')){
+        claudeBtn=button('clay',t.update,()=>openDialog('update'),{iconName:'download',disabled:state.busy,action:'update',sm:true});
+      }
     }
-    if(usage)cells.push(el('div',{class:'cvb-overview__item'},
-      el('span',{class:'cvb-overview__label',text:t.usage}),
-      el('div',{class:'cvb-overview__value'},el('strong',{text:bytes(usage.activeBytes)})),
-      el('span',{class:'cvb-overview__hint',text:t.storageLine(bytes(usage.activeBytes),bytes(usage.archivedBytes),bytes(usage.cacheBytes))})));
-    return cells.length?el('section',{class:'cvb-overview'},cells):null;
+
+    return el('section',{class:'cvb-hero'},
+      el('div',{class:'cvb-hero__top'},
+        el('div',{class:'cvb-hero__status'},
+          el('span',{class:'cvb-status-pill','data-tone':tone,title:view?.details?.join('\n')||''},
+            el('span',{class:'cvb-pulse'}),
+            view?view.label:t.conn.unknown),
+          view?.details?.length?el('span',{class:'cvb-hero__hint',text:view.details.slice(0,2).join(' · ')}):null),
+        el('div',{class:'cvb-hero__actions'},
+          button('',state.probing?t.probing:t.probe,()=>void probeNow(),{iconName:'zap',disabled:state.probing||state.busy,action:'probe'}),
+          button('secondary',state.loading?t.refreshing:t.refresh,()=>{void refresh();void loadClaude();},{iconName:'refresh',disabled:state.loading||state.busy,action:'refresh'}))),
+      el('div',{class:'cvb-metrics'},
+        el('div',{class:'cvb-metric',title:view?.details?.join('\n')||''},
+          el('span',{class:'cvb-metric__label',text:t.metricLatency}),
+          el('div',{class:'cvb-metric__val'},el('span',{text:latencyVal}),view?.routeName?badge('info',view.routeName):null),
+          el('span',{class:'cvb-metric__sub',text:latencySub})),
+        el('div',{class:'cvb-metric'},
+          el('span',{class:'cvb-metric__label',text:t.metricSessions}),
+          el('div',{class:'cvb-metric__val'},el('span',{text:activeCount!==undefined?t.sessionCount(activeCount):'-'})),
+          el('span',{class:'cvb-metric__sub',text:usage?t.storageLine(bytes(usage.activeBytes),bytes(usage.archivedBytes),bytes(usage.cacheBytes)):(state.loading?t.loading:'-')})),
+        el('div',{class:'cvb-metric'},
+          el('span',{class:'cvb-metric__label',text:t.metricClaude}),
+          el('div',{class:'cvb-metric__val'},el('span',{text:claudeText}),claudeTag,claudeBtn),
+          el('span',{class:'cvb-metric__sub',text:claude.note||(state.status?.pluginVersion?'Bridge v'+state.status.pluginVersion:'')}))));
   }
 
   function selectBox(id,disabled,title){
@@ -396,7 +490,7 @@ export function mount(container,api){
     const project=row.project?.mapped?basename(row.project.localCwd):t.unmapped;
     const stamp=state.tab==='archived'&&row.archivedAt?row.archivedAt:row.lastActiveAt;
     const when=(state.tab==='archived'&&row.archivedAt?t.archivedAt:t.lastActive)+' '+ago(t,stamp);
-    const resume=i.incomplete&&row.state==='idle'?button('secondary',t.resume,()=>void apply(PHASE_METHOD[i.incomplete],[row],{}),{disabled:state.busy,action:'resume'}):null;
+    const resume=i.incomplete&&row.state==='idle'?button('secondary',t.resume,()=>void apply(PHASE_METHOD[i.incomplete],[row],{}),{disabled:state.busy,action:'resume',sm:true}):null;
     return el('article',{class:'cvb-row'+(state.selected.has(row.id)?' is-selected':'')},
       selectBox(row.id,!i.selectable,i.selectable?undefined:t.notSelectable),
       el('div',{class:'cvb-row__copy'},
@@ -438,7 +532,7 @@ export function mount(container,api){
     if(state.busy)return el('div',{class:'cvb-selection'},el('span',{class:'cvb-selection__summary',text:t.working}));
     const pool=state.tab==='storage'?state.storage.plan?.items||[]:current()?.sessions||[];
     const size=pool.filter(row=>state.selected.has(row.id)).reduce((sum,row)=>sum+(row.bytes||0),0);
-    const actions=state.tab==='active'?button('',t.archive(count),()=>openDialog('archive'),{iconName:'archive'})
+    const actions=state.tab==='active'?button('clay',t.archive(count),()=>openDialog('archive'),{iconName:'archive'})
       :state.tab==='archived'?[button('secondary',t.restore(count),()=>openDialog('restore'),{iconName:'restore'}),button('danger',t.remove(count),()=>openDialog('delete'),{iconName:'trash'})]
       :button('danger',t.clean(count),()=>openDialog('clean'),{iconName:'trash'});
     return el('div',{class:'cvb-selection'},el('span',{class:'cvb-selection__summary',text:t.selectedSummary(count,bytes(size))}),
@@ -481,16 +575,19 @@ export function mount(container,api){
 
   function render(){
     if(!alive())return;
+    root.dataset.theme=scheme;
+    dialog.dataset.theme=scheme;
     const tab=(name,label,count)=>el('button',{type:'button',class:'cvb-tab','aria-pressed':String(state.tab===name),disabled:state.busy,onclick:()=>{
       if(state.tab===name)return;
       state.tab=name;state.selected.clear();state.report=null;render();
       if(name==='storage'?!state.storage.plan:!state.lists[name])void refresh();
     }},label,count===undefined?null:[' ',el('span',{class:'cvb-tab__count',text:String(count)})]);
     root.replaceChildren(...[
-      el('header',{class:'cvb-header'},el('h2',{class:'cvb-title',text:t.title}),
-        button('secondary',state.loading?t.refreshing:t.refresh,()=>{void refresh();void loadClaude();},{iconName:'refresh',disabled:state.loading||state.busy,action:'refresh'})),
-      el('p',{class:'cvb-description',text:t.description}),
-      renderOverview(),
+      el('header',{class:'cvb-header'},
+        el('div',{class:'cvb-header__brand'},
+          iconUrl?el('img',{class:'cvb-header__icon',src:iconUrl,alt:''}):null,
+          el('div',{},el('h2',{class:'cvb-title',text:t.title}),el('p',{class:'cvb-description',text:t.description})))),
+      renderHero(),
       el('div',{class:'cvb-tabs',role:'group'},tab('active',t.active,state.lists.active?.sessions.length),tab('archived',t.archived,state.lists.archived?.sessions.length),
         has('storage.plan')?tab('storage',t.storage,state.storage.plan?.items.length):null),
       state.error?notice('danger','alert',state.error):null,
@@ -500,13 +597,22 @@ export function mount(container,api){
   }
 
   const unLocale=typeof api.onLocaleChange==='function'?api.onLocaleChange(next=>{locale=localeKey(next);t=TEXT[locale];render();}):()=>{};
-  const cleanup=()=>{if(disposed)return;disposed=true;unLocale();closeDialog();container.replaceChildren();};
+  const unScheme=typeof api.onColorSchemeChange==='function'?api.onColorSchemeChange(next=>{scheme=next==='dark'?'dark':'light';render();}):()=>{};
+  const cleanup=()=>{if(disposed)return;disposed=true;unLocale();unScheme();closeDialog();container.replaceChildren();};
   api.signal?.addEventListener('abort',cleanup,{once:true});
 
   render();
   void (async()=>{
-    try{state.methods=await readMethods(api.backend,alive);}catch(error){if(alive()){state.error=error.message;render();}return;}
+    await loadStatus();
+    await hydrateFromCache();
+    if(!state.methods.size){
+      try{
+        const reply=await run('info',{});
+        if(alive())state.methods=new Set(reply.ok?reply.result.methods||[]:[]);
+      }catch(error){if(alive()){state.error=error.message;render();}return;}
+    }
     void loadClaude();
+    if(!state.status?.probe&&has('bridge.probe'))void probeNow();
     await refresh();
   })();
   return cleanup;

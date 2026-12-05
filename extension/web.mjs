@@ -21,6 +21,9 @@ export function activate(api){
       }
       const dispose=mount(container,{
         backend:api.backend,
+        assets:api.assets,
+        colorScheme:api.colorScheme,
+        onColorSchemeChange:api.onColorSchemeChange,
         signal:context.signal,
         locale:readLocale(),
         onLocaleChange(cb){listeners.add(cb);return ()=>listeners.delete(cb);},

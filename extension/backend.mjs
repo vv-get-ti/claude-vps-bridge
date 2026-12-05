@@ -1,25 +1,30 @@
 // Node backend for the Claude VPS Sessions extension.
 // Host kills a backend whose invoke exceeds 10 s and caps each reply at 2 MiB,
-// while one SSH round trip to the VPS can take longer. Every bridge call is
-// therefore a job: `start` returns at once, `poll` reads the finished JSON in
-// bounded chunks. The bridge is reached only through its admin.mjs contract.
+// while one SSH round trip to the VPS can take longer. Long bridge calls use
+// the non-blocking start/poll job model, while local status & SWR cache reads
+// run directly in-process (< 1 ms, zero child process spawn, near-zero CPU).
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 
 const API_VERSION=1;
 // The bridge validates every request itself; this list only bounds what the UI may ask for.
 const METHODS=new Set(['info','sessions.list','sessions.archive','sessions.restore','sessions.delete',
-  'bridge.status','storage.plan','storage.clean','relays.list','claude.status','claude.update']);
+  'bridge.status','bridge.probe','storage.plan','storage.clean','relays.list','claude.status','claude.update']);
 // Writes run one at a time and are never killed by a timeout.
 const MUTATING=new Set(['sessions.archive','sessions.restore','sessions.delete','storage.clean','claude.update']);
+const CACHEABLE=new Set(['info','sessions.list','claude.status','storage.plan','relays.list']);
 const MAX_REQUEST_BYTES=1024*1024;      // admin.mjs reads at most 1 MiB
 const MAX_OUTPUT_BYTES=64*1024*1024;
 const CHUNK_CHARS=256*1024;             // stays under the 2 MiB IPC cap even when escaped
 const READ_TIMEOUT_MS=5*60*1000;        // reads only; writes are never killed
 const JOB_TTL_MS=10*60*1000;
 const MAX_JOBS=16;
+const MAX_CACHE_ENTRIES=12;
+const LINK_FRESH_MS=90*1000;
+const PROBE_FRESH_MS=5*60*1000;
 
 function fail(code,message){return Object.assign(new Error(message),{code});}
 
@@ -52,17 +57,127 @@ function childEnv(){
   return env;
 }
 
+function isPidAlive(pid){
+  if(!Number.isSafeInteger(pid)||pid<1)return false;
+  try{process.kill(pid,0);return true;}catch(error){return error.code==='EPERM';}
+}
+
+function validStamp(value){
+  return typeof value?.transaction==='string'&&/^[0-9A-Za-z._-]{1,80}$/.test(value.transaction)?value.transaction:null;
+}
+
+function cacheKey(directory,method,params){
+  const keys=Object.keys(params||{}).sort();
+  return directory+'\0'+method+'\0'+JSON.stringify(keys.map(k=>[k,params[k]]));
+}
+
 export async function activate(ctx){
   const jobs=new Map();
+  const fileCache=new Map();
+  const responseCache=new Map();
   let mutation=null;
+  let lastProbe=null;
+  let lastDirectory=null;
   const dataRoot=deriveDataRoot(ctx.extensionDir);
+
+  async function readJsonCached(file){
+    try{
+      const st=await fsp.lstat(file);
+      if(!st.isFile()||st.nlink!==1||st.size>65536){fileCache.delete(file);return null;}
+      const sig=st.mtimeMs+':'+st.size;
+      const hit=fileCache.get(file);
+      if(hit&&hit.sig===sig)return hit.value;
+      const value=JSON.parse(await fsp.readFile(file,'utf8'));
+      fileCache.set(file,{sig,value});
+      return value;
+    }catch{
+      fileCache.delete(file);
+      return null;
+    }
+  }
 
   async function locate(){
     const settings=await ctx.readSettings().catch(()=>({}));
     const configured=typeof settings?.pluginDir==='string'?settings.pluginDir.trim():'';
     const directory=configured||path.join(dataRoot,'plugins','claude-vps');
+    if(lastDirectory&&lastDirectory!==directory){responseCache.clear();lastProbe=null;}
+    lastDirectory=directory;
     const file=path.join(directory,'admin.mjs');
     return {directory,file,configured:Boolean(configured),exists:fs.statSync(file,{throwIfNoEntry:false})?.isFile()===true};
+  }
+
+  // Zero-spawn, < 1 ms local status reader combining install/activation stamps,
+  // active SSH transport observation, and the latest explicit bridge.probe result.
+  async function readLocalStatus(){
+    const found=await locate();
+    if(!found.exists){
+      return {found:false,directory:found.directory,configured:found.configured};
+    }
+    const stateDir=path.join(found.directory,'runtime','state');
+    const [manifest,stampDoc,loaded,row]=await Promise.all([
+      readJsonCached(path.join(found.directory,'manifest.json')),
+      readJsonCached(path.join(found.directory,'install-stamp.json')),
+      readJsonCached(path.join(stateDir,'loaded-install.json')),
+      readJsonCached(path.join(stateDir,'ssh-route.json')),
+    ]);
+    const installed=validStamp(stampDoc);
+    const hostAlive=Boolean(loaded&&isPidAlive(loaded.pid));
+    const loadedStamp=validStamp(loaded);
+    let activationState='unknown';
+    if(!installed)activationState='unknown';
+    else if(!hostAlive)activationState='not-loaded';
+    else if(loadedStamp===installed)activationState='current';
+    else activationState='stale';
+
+    const now=Date.now();
+    const observedMs=Date.parse(row?.observedAt);
+    const loadMs=Date.parse(loaded?.loadedAt);
+    const routeAlive=Boolean(row&&isPidAlive(row.pid));
+    const fresh=Boolean(
+      routeAlive&&row.state!=='stopped'&&hostAlive&&loaded.pid===row.pid&&
+      Number.isFinite(loadMs)&&Number.isFinite(observedMs)&&
+      observedMs>=loadMs&&observedMs<=now&&now-observedMs<=LINK_FRESH_MS
+    );
+
+    const stateMap={connecting:'reconnecting',reconnecting:'reconnecting',connected:'connected',unavailable:'unavailable',closed:'unavailable'};
+    let connState=fresh?(stateMap[row.state]||'unknown'):'unknown';
+
+    const probeAge=lastProbe?.checkedAt?now-Date.parse(lastProbe.checkedAt):Infinity;
+    const probeFresh=Number.isFinite(probeAge)&&probeAge>=0&&probeAge<=PROBE_FRESH_MS;
+    if(connState==='unknown'){
+      if(probeFresh&&lastProbe.reachable)connState='connected';
+      else if(probeFresh&&!lastProbe.reachable)connState='unavailable';
+      else if(activationState==='current')connState='ready';
+    }
+
+    const ingressKind=row?.ingress?.kind??lastProbe?.route?.ingress??'unknown';
+    const routeName=(fresh?row?.route:null)??(probeFresh?lastProbe?.route?.name:null)??row?.route??null;
+    const routeKind=(fresh?row?.routeType:null)??(probeFresh?lastProbe?.route?.kind:null)??row?.routeType??null;
+
+    return {
+      found:true,
+      directory:found.directory,
+      configured:found.configured,
+      pluginVersion:typeof manifest?.version==='string'?manifest.version:null,
+      activation:{state:activationState},
+      connection:{
+        state:connState,
+        since:fresh?(row?.since||row?.observedAt||null):null,
+        observedAt:row?.observedAt??null,
+        rttMs:probeFresh&&lastProbe?.reachable?lastProbe.rttMs:null,
+      },
+      route:{
+        name:routeName,
+        kind:routeKind,
+        ingress:ingressKind,
+        match:row?.consistency==='match'?true:row?.consistency==='mismatch'?false:null,
+        lastSwitch:row?.lastSwitchAt?{
+          from:row.lastSwitchFrom,to:row.lastSwitchTo,
+          reason:row.lastSwitchDetail??row.lastSwitchReason,at:row.lastSwitchAt,
+        }:null,
+      },
+      probe:lastProbe,
+    };
   }
 
   function prune(){
@@ -70,7 +185,19 @@ export async function activate(ctx){
     for(const [id,job] of jobs)if(job.state!=='running'&&now-job.endedAt>JOB_TTL_MS)jobs.delete(id);
   }
 
-  function run(file,request){
+  function storeCache(directory,method,params,response){
+    if(MUTATING.has(method)){responseCache.clear();return;}
+    if(method==='bridge.probe'&&response?.ok&&response.result){
+      lastProbe=response.result;
+      return;
+    }
+    if(!CACHEABLE.has(method)||!response?.ok)return;
+    const key=cacheKey(directory,method,params);
+    if(responseCache.size>=MAX_CACHE_ENTRIES)responseCache.delete(responseCache.keys().next().value);
+    responseCache.set(key,{cachedAt:Date.now(),response});
+  }
+
+  function run(directory,file,request){
     const job={id:randomUUID(),method:request.method,state:'running',startedAt:Date.now(),endedAt:0,text:'',error:null};
     const child=spawn(process.execPath,[file],{cwd:path.dirname(file),stdio:['pipe','pipe','ignore'],windowsHide:true,env:childEnv()});
     const chunks=[];let size=0,overflow=false;
@@ -94,6 +221,7 @@ export async function activate(ctx){
       const text=Buffer.concat(chunks).toString('utf8').trim();
       let response;try{response=JSON.parse(text);}catch{}
       if(response?.apiVersion!==API_VERSION||typeof response.ok!=='boolean')return finish('failed',{code:'BAD_RESPONSE',message:'管理入口没有返回有效结果。'});
+      storeCache(directory,request.method,request.params,response);
       job.text=text;finish('done');
     });
     child.stdin.on('error',()=>{});
@@ -103,6 +231,17 @@ export async function activate(ctx){
   }
 
   ctx.handle('locate',async()=>{const found=await locate();return {directory:found.directory,configured:found.configured,exists:found.exists};});
+  ctx.handle('status',async()=>readLocalStatus());
+  ctx.handle('cached',async params=>{
+    const method=params?.method,body=params?.params??{};
+    if(!CACHEABLE.has(method)||body===null||typeof body!=='object'||Array.isArray(body))return null;
+    const found=await locate();
+    const hit=responseCache.get(cacheKey(found.directory,method,body));
+    if(!hit)return null;
+    const text=JSON.stringify(hit.response);
+    if(Buffer.byteLength(text)>CHUNK_CHARS*2)return null;
+    return {cachedAt:hit.cachedAt,response:hit.response};
+  });
 
   ctx.handle('start',async params=>{
     prune();
@@ -114,7 +253,7 @@ export async function activate(ctx){
     if(Buffer.byteLength(JSON.stringify(request))>MAX_REQUEST_BYTES)throw fail('INVALID_ARGUMENT','一次选择的会话过多。');
     const found=await locate();
     if(!found.exists)throw fail('BRIDGE_NOT_FOUND','找不到 Claude VPS Bridge 的管理入口：'+found.file+'。请安装 0.16.0 或更新版本，或在扩展设置中填写插件目录。');
-    const job=run(found.file,request);
+    const job=run(found.directory,found.file,request);
     jobs.set(job.id,job);
     if(MUTATING.has(method))mutation=job;
     return {jobId:job.id};
@@ -134,6 +273,6 @@ export async function activate(ctx){
 
   return ()=>{
     for(const job of jobs.values())if(job.state==='running'&&!MUTATING.has(job.method))job.child?.kill();
-    jobs.clear();
+    jobs.clear();fileCache.clear();responseCache.clear();
   };
 }

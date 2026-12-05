@@ -1,6 +1,6 @@
 // Cross-platform floating connection status widget for Claude VPS Sessions (Desktop & Web).
-// Runs in a Shadow DOM container without claiming any exclusive Desktop slot, so it coexists
-// cleanly with sidebar-thread-tree and other sidebar extensions. Reads only local bridge status.
+// Zero-spawn passive status (< 1 ms in-process reads, near-zero CPU) + one-click live SSH
+// RTT probe (bridge.probe), full-viewport smooth drag, quadrant auto-flip & 22px dot mode.
 const REASONS={
   'zh-CN':{'dns-failed':'域名解析失败','connection-refused':'连接被拒绝','connection-timeout':'连接超时','network-unreachable':'网络不可达',
     'host-key-mismatch':'主机密钥不匹配','auth-failed':'认证失败','socks-failed':'SOCKS 代理失败','cloudflared-error':'cloudflared 出错',
@@ -13,34 +13,42 @@ const TEXT={
   'zh-CN':{
     title:'Claude VPS 状态',
     days:n=>n+' 天前',hours:n=>n+' 小时前',minutes:n=>n+' 分钟前',now:'刚刚',inMinutes:n=>n+' 分钟后',
-    conn:{connected:'已连接',reconnecting:'正在重连',unavailable:'连接不可用',unknown:'未连接',stale:'新版本待生效'},
-    short:{connected:'已连接',reconnecting:'重连中',unavailable:'不可用',unknown:'未连接',stale:'待生效'},
-    unknownHint:'当前没有活动连接，或状态记录已过期。',
+    conn:{connected:'已连接',ready:'已就绪',reconnecting:'正在重连',unavailable:'连接不可用',unknown:'未检测',stale:'待重启生效'},
+    short:{connected:'已连接',ready:'就绪',reconnecting:'重连中',unavailable:'不可用',unknown:'VPS',stale:'待生效'},
+    readyHint:'插件已激活（待机中），点「立即测速」实时检测延迟与连通性。',
+    unknownHint:'尚未记录活动连接，点「立即测速」验证 VPS 是否连通。',
     staleHint:'已安装新版本，执行 codexhost stop 后重新打开 CodexHost 生效。',
     notReady:'尚未检测到已安装的 Claude VPS Bridge（或未配置桥接目录）。',
     route:(n,k)=>'当前线路：'+n+(k&&k!==n?'（'+k+'）':''),
+    latency:ms=>'实测延迟：'+ms+' ms',
+    probedAt:w=>'检测于 '+w,
+    probeFailed:r=>'连通失败'+(r?'（'+r+'）':''),
     mismatch:'实际入口与预期线路不一致',
     switched:(a,b,r,w)=>'最近切换：'+(a||'?')+' → '+(b||'?')+(r?'（'+r+'）':'')+' · '+w,
-    refresh:'刷新',refreshing:'刷新中…',miniOn:'缩成圆点',miniOff:'显示文字',hide:'隐藏',close:'收起',
-    dragHint:'按住可拖动到任意位置；点击展开详情',
+    probe:'立即测速',probing:'测速中…',miniOn:'缩成圆点',miniOff:'显示文字',hide:'隐藏',close:'收起',
+    dragHint:'按住可拖动到任意位置；点击展开/测速',
   },
   en:{
     title:'Claude VPS Status',
     days:n=>n+' d ago',hours:n=>n+' h ago',minutes:n=>n+' min ago',now:'just now',inMinutes:n=>n+' min',
-    conn:{connected:'Connected',reconnecting:'Reconnecting',unavailable:'Unavailable',unknown:'Idle',stale:'Update pending'},
-    short:{connected:'Connected',reconnecting:'Reconnecting',unavailable:'Offline',unknown:'Idle',stale:'Pending'},
-    unknownHint:'No active connection, or the local status record is stale.',
+    conn:{connected:'Connected',ready:'Ready',reconnecting:'Reconnecting',unavailable:'Unavailable',unknown:'Idle',stale:'Update pending'},
+    short:{connected:'Online',ready:'Ready',reconnecting:'Reconnecting',unavailable:'Offline',unknown:'VPS',stale:'Pending'},
+    readyHint:'Plugin active in standby. Click "Test link" for live reachability & RTT.',
+    unknownHint:'No active link recorded yet. Click "Test link" to check connectivity.',
     staleHint:'A newer version is installed. Run codexhost stop and reopen CodexHost.',
     notReady:'Claude VPS Bridge was not found. Check the plugin directory in extension settings.',
     route:(n,k)=>'Route: '+n+(k&&k!==n?' ('+k+')':''),
+    latency:ms=>'Live RTT: '+ms+' ms',
+    probedAt:w=>'Tested '+w,
+    probeFailed:r=>'Unreachable'+(r?' ('+r+')':''),
     mismatch:'Observed ingress differs from the route',
     switched:(a,b,r,w)=>'Last switch: '+(a||'?')+' → '+(b||'?')+(r?' ('+r+')':'')+' · '+w,
-    refresh:'Refresh',refreshing:'Refreshing…',miniOn:'Dot mode',miniOff:'Show label',hide:'Hide',close:'Close',
-    dragHint:'Drag anywhere; click for details',
+    probe:'Test link',probing:'Testing…',miniOn:'Dot mode',miniOff:'Show label',hide:'Hide',close:'Close',
+    dragHint:'Drag anywhere; click for details or test',
   },
 };
 
-const POLL_MS=500,STATUS_MS=15000,EDGE=8;
+const STATUS_MS=25000,EDGE=8;
 const POS_KEY='cvb-vps-widget-xy-v2',MINI_KEY='cvb-vps-widget-mini-v1';
 const localeKey=value=>String(value||'').toLowerCase().startsWith('zh')?'zh-CN':'en';
 
@@ -54,13 +62,18 @@ function ago(t,iso){
   return t.days(Math.floor(ms/86400000));
 }
 
-async function callBackend(backend,method,params,signal){
+async function callJob(backend,method,params,signal){
   const {jobId}=await backend.invoke('start',{method,params});
-  let text='',offset=0;
+  let text='',offset=0,tries=0;
   for(;;){
     if(signal?.aborted)throw new Error('aborted');
     const reply=await backend.invoke('poll',{jobId,offset});
-    if(reply.state==='running'){await new Promise(resolve=>setTimeout(resolve,POLL_MS));continue;}
+    if(reply.state==='running'){
+      const delay=tries<4?80:tries<10?180:350;
+      tries++;
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      continue;
+    }
     if(reply.state==='failed')throw Object.assign(new Error(reply.error?.message||'failed'),{code:reply.error?.code});
     text+=reply.chunk;offset=reply.nextOffset;
     if(offset>=reply.total)return JSON.parse(text);
@@ -69,29 +82,38 @@ async function callBackend(backend,method,params,signal){
 
 function describeStatus(status,locale,unavailableReason){
   const t=TEXT[locale],reasons=REASONS[locale];
-  if(!status){
+  if(!status||status.found===false){
     return {
-      kind:'idle',
+      kind:unavailableReason?'bad':'idle',
       pillText:'VPS',
       label:unavailableReason?t.conn.unavailable:t.conn.unknown,
-      details:[unavailableReason||t.unknownHint],
+      details:[unavailableReason||t.notReady],
     };
   }
   const stale=status.activation?.state==='stale';
   const state=stale?'stale':status.connection?.state||'unknown';
-  const kind={connected:'ok',reconnecting:'warn',unavailable:'bad',stale:'warn'}[state]||'idle';
+  const kind={connected:'ok',ready:'ready',reconnecting:'warn',unavailable:'bad',stale:'warn'}[state]||'idle';
   const route=status.route||{};
-  const suffix=state==='connected'&&route.name?route.name:(t.short[state]||t.short.unknown);
+  const rttMs=status.connection?.rttMs;
+  let pillText='VPS';
+  if(state==='connected'&&Number.isFinite(rttMs))pillText=rttMs+' ms';
+  else if(state==='connected'&&route.name)pillText=route.name;
+  else if(state==='ready')pillText='VPS · '+t.short.ready;
+  else if(state!=='unknown')pillText='VPS · '+(t.short[state]||t.short.unknown);
   const details=[];
   if(stale)details.push(t.staleHint);
-  if(state==='unknown')details.push(t.unknownHint);
+  else if(state==='ready')details.push(t.readyHint);
+  else if(state==='unknown')details.push(t.unknownHint);
+  if(Number.isFinite(rttMs)&&state==='connected')details.push(t.latency(rttMs));
+  if(status.probe?.reachable===false)details.push(t.probeFailed(reasons[status.probe.reason]||status.probe.reason));
   if(route.name)details.push(t.route(route.name,route.kind));
   if(route.match===false)details.push(t.mismatch);
   const sw=route.lastSwitch;
   if(sw?.at&&Date.now()-Date.parse(sw.at)<86400000){
     details.push(t.switched(sw.from,sw.to,reasons[sw.reason]||sw.reason,ago(t,sw.at)));
   }
-  return {kind,pillText:state==='unknown'?'VPS':'VPS · '+suffix,label:t.conn[state]||t.conn.unknown,details};
+  if(status.probe?.checkedAt)details.push(t.probedAt(ago(t,status.probe.checkedAt)));
+  return {kind,pillText,label:t.conn[state]||t.conn.unknown,details};
 }
 
 function readSavedPos(){
@@ -123,10 +145,10 @@ function el(tag,attrs,children){
 export async function mount(root,api){
   let locale=localeKey(api.locale||document.documentElement.lang||navigator.language);
   let scheme=api.colorScheme==='dark'?'dark':'light';
-  let visible=true,expanded=false,mini=readMini(),polling=false,supported=null,status=null,errorText='',timer=null,stopped=false;
+  let visible=true,expanded=false,mini=readMini(),probing=false,status=null,errorText='',timer=null,stopped=false;
   const vw=()=>window.innerWidth||1280;
   const vh=()=>window.innerHeight||800;
-  let pos=readSavedPos()||{x:Math.max(EDGE,vw()-110),y:Math.max(EDGE,vh()-36)};
+  let pos=readSavedPos()||{x:Math.max(EDGE,vw()-96),y:Math.max(EDGE,vh()-36)};
   let pillEl=null;
 
   const wrap=el('div',{class:'cvbw','data-theme':scheme});
@@ -135,7 +157,7 @@ export async function mount(root,api){
   function pillSize(){
     const rect=pillEl?.getBoundingClientRect?.();
     if(rect&&rect.width>0&&rect.height>0)return {w:rect.width,h:rect.height};
-    return mini?{w:22,h:22}:{w:84,h:22};
+    return mini?{w:22,h:22}:{w:78,h:22};
   }
 
   function applyPos(){
@@ -187,7 +209,7 @@ export async function mount(root,api){
           if(moved){savePos(pos);return;}
           expanded=!expanded;
           render();
-          if(expanded)void poll(true);
+          if(expanded)void readStatus();
         },
         pointercancel(){dragging=false;},
       },
@@ -210,8 +232,8 @@ export async function mount(root,api){
         ]),
         el('div',{class:'cvbw-body'},lines),
         el('div',{class:'cvbw-actions'},[
-          el('button',{type:'button',class:'cvbw-btn',disabled:polling,on:{click:()=>{void poll(true);}}},polling?t.refreshing:t.refresh),
-          el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{mini=!mini;saveMini(mini);render();}}},mini?t.miniOff:t.miniOn),
+          el('button',{type:'button',class:'cvbw-btn cvbw-btn-primary',disabled:probing,on:{click:()=>{void runProbe();}}},probing?t.probing:t.probe),
+          el('button',{type:'button',class:'cvbw-btn',on:{click:()=>{mini=!mini;saveMini(mini);render();}}},mini?t.miniOff:t.miniOn),
           el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{void hideWidget();}}},t.hide),
           el('button',{type:'button',class:'cvbw-btn cvbw-btn-ghost',on:{click:()=>{expanded=false;render();}}},t.close),
         ]),
@@ -233,37 +255,35 @@ export async function mount(root,api){
   function schedule(){
     clearTimeout(timer);timer=null;
     if(stopped||!visible||api.signal?.aborted)return;
-    timer=setTimeout(()=>{void poll(false);},STATUS_MS);
+    timer=setTimeout(()=>{void readStatus();},STATUS_MS);
   }
 
-  async function poll(force){
+  // Zero-spawn < 1 ms status check; never starts node.exe in the background.
+  async function readStatus(){
     if(stopped||!visible||api.signal?.aborted)return;
-    if(!force&&document.hidden){schedule();return;}
-    if(polling)return;
-    polling=true;
-    if(expanded)render();
+    if(document.hidden){schedule();return;}
     try{
-      if(supported===null||force){
-        const found=await api.backend.invoke('locate');
-        if(!found?.exists){
-          status=null;errorText=TEXT[locale].notReady;supported=false;
-          return;
-        }
-        const info=await callBackend(api.backend,'info',{},api.signal);
-        supported=new Set(info.ok?info.result.methods||[]:[]).has('bridge.status');
-        errorText='';
-      }
-      if(supported){
-        const reply=await callBackend(api.backend,'bridge.status',{},api.signal);
-        if(reply.ok){status=reply.result;errorText='';}
-        else{status=null;errorText=reply.error?.message||'';}
-      }
+      const next=await api.backend.invoke('status');
+      status=next;
+      errorText=next?.found===false?TEXT[locale].notReady:'';
     }catch(error){
       if(!api.signal?.aborted){status=null;errorText=error?.message||'';}
     }finally{
-      polling=false;
       render();
       schedule();
+    }
+  }
+
+  async function runProbe(){
+    if(probing||stopped||api.signal?.aborted)return;
+    probing=true;render();
+    try{
+      await callJob(api.backend,'bridge.probe',{},api.signal);
+    }catch(error){
+      if(!api.signal?.aborted)errorText=error?.message||'';
+    }finally{
+      probing=false;
+      await readStatus();
     }
   }
 
@@ -273,7 +293,7 @@ export async function mount(root,api){
     visible=nextVisible;
     if(!visible){expanded=false;clearTimeout(timer);timer=null;render();return;}
     render();
-    if(changed)void poll(true);
+    if(changed)void readStatus();
   }
 
   try{applySettings(await api.storage.get());}catch{render();}
@@ -281,19 +301,21 @@ export async function mount(root,api){
   const unLocale=api.onLocaleChange?.(next=>{locale=localeKey(next);render();});
   const unScheme=api.onColorSchemeChange?.(next=>{scheme=next==='dark'?'dark':'light';render();});
   const onResize=()=>applyPos();
-  const onVis=()=>{if(!document.hidden&&visible)void poll(false);};
+  const onVis=()=>{if(!document.hidden&&visible)void readStatus();};
   window.addEventListener('resize',onResize);
+  window.addEventListener('focus',onVis);
   document.addEventListener('visibilitychange',onVis);
   const onAbort=()=>{stopped=true;clearTimeout(timer);timer=null;};
   api.signal?.addEventListener?.('abort',onAbort,{once:true});
 
-  if(visible)void poll(true);
+  if(visible)void readStatus();
 
   return ()=>{
     stopped=true;
     clearTimeout(timer);timer=null;
     unStorage?.();unLocale?.();unScheme?.();
     window.removeEventListener('resize',onResize);
+    window.removeEventListener('focus',onVis);
     document.removeEventListener('visibilitychange',onVis);
     api.signal?.removeEventListener?.('abort',onAbort);
     root.replaceChildren();

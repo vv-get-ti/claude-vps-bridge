@@ -11,6 +11,7 @@
     "sessions.restore": {"items":"items"},
     "sessions.delete": {"items":"items"},
     "bridge.status": {},
+    "bridge.probe": {},
     "storage.plan": {},
     "storage.clean": {"items":"storageItems"},
     "relays.list": {},

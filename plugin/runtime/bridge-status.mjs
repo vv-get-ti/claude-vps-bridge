@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {activationStatus,processAlive,readStamp} from './activation.mjs';
-import {relayIdentity,routeObservation,validTime} from './ssh-routes.mjs';
+import {shellQuote} from './bridge-config.mjs';
+import {SshRoutes,relayIdentity,routeFailureReason,routeObservation,validTime} from './ssh-routes.mjs';
 
 const maxAgeMs=90000;
 const versionPattern=/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/;
@@ -43,4 +45,68 @@ export async function currentRelay(state,options){
   const {row,route,fresh}=await linkObservation(state,options);
   const id=relayIdentity(row?.relayId),epoch=relayIdentity(row?.relayEpoch);
   return fresh&&route.state==='connected'&&id&&epoch?{id,epoch}:null;
+}
+
+function probeEnv(){
+  const env={...process.env};
+  for(const key of Object.keys(env))if(/ANTHROPIC|CLAUDE|CODEXHOST_RUNTIME|API_KEY|TOKEN|SECRET/i.test(key))delete env[key];
+  if(process.platform==='win32'){
+    const sysRoot=env.SystemRoot||env.WINDIR||'C:\\Windows';
+    const drive=env.SystemDrive||(path.win32.parse(sysRoot).root.replace(/\\$/,'')||'C:');
+    env.SystemRoot??=sysRoot;
+    env.WINDIR??=sysRoot;
+    env.SystemDrive??=drive;
+    env.ProgramData??=drive+'\\ProgramData';
+    env.COMSPEC??=path.win32.join(sysRoot,'system32','cmd.exe');
+  }
+  return env;
+}
+
+function probeOnRoute(config,route,{spawnProcess,timeoutMs}){
+  return new Promise((resolve,reject)=>{
+    const started=performance.now();
+    const command='python3 -B '+shellQuote(config.remoteRoot+'/ssh_ingress.py');
+    const child=spawnProcess(config.sshExecutable,route.args(command,{connectTimeout:8}),{env:probeEnv(),windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let out='',err='',settled=false;
+    const done=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(error);else resolve(value);};
+    const timer=setTimeout(()=>{try{child.kill();}catch{}done(Object.assign(new Error('SSH probe timed out'),{code:'ETIMEDOUT'}));},timeoutMs);
+    child.stdout.on('data',d=>{if(out.length<16384)out+=d.toString('utf8');});
+    child.stderr.on('data',d=>{if(err.length<8192)err+=d.toString('utf8');});
+    child.once('error',error=>done(error));
+    child.once('close',code=>{
+      const rttMs=Math.max(1,Math.round(performance.now()-started));
+      if(code!==0)return done(Object.assign(new Error(err.trim()||('SSH exited '+code)),{code:'SSH_UNAVAILABLE',stderr:err,rttMs}));
+      try{
+        const line=out.trim().split('\n').pop();
+        const ingress=JSON.parse(line);
+        if(!ingress||typeof ingress!=='object')throw new Error('Invalid ingress payload');
+        done(null,{
+          reachable:true,
+          rttMs,
+          route:{name:route.current.name,kind:route.current.proxy?.type??'direct',ingress:typeof ingress.kind==='string'?ingress.kind:'unknown'},
+          checkedAt:new Date().toISOString(),
+        });
+      }catch(parseErr){
+        done(Object.assign(new Error('Invalid VPS probe response'),{code:'SSH_UNAVAILABLE',cause:parseErr,rttMs}));
+      }
+    });
+  });
+}
+
+export async function probeBridge(config,{spawnProcess=spawn,timeoutMs=18000}={}){
+  const started=performance.now();
+  const routes=new SshRoutes(config);
+  try{
+    return await routes.firstAvailable(route=>probeOnRoute(config,route,{spawnProcess,timeoutMs}),()=>true);
+  }catch(error){
+    const rttMs=Math.max(1,Math.round(performance.now()-started));
+    const reason=routeFailureReason(error);
+    return {
+      reachable:false,
+      rttMs,
+      route:{name:routes.current?.name??null,kind:routes.current?.type??null,ingress:'unknown'},
+      reason,
+      checkedAt:new Date().toISOString(),
+    };
+  }
 }
