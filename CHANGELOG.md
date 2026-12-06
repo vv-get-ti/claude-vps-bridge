@@ -25,8 +25,9 @@
 - 只读工具预取与直连 Hook：允许执行的 `read` / `list` / `search` / `info` / `batch` 在 `PreToolUse` 权限预检同一次往返内预取结果（受写操作代际隔离与单次消费保护，配置 `PostToolUse` / `PostToolUseFailure` 钩子时自动跳过），实际工具执行命中本地缓冲零网络往返；`workspace-guard.py` 直接走 Unix 域套接字发预检，省去嵌套启动 Python 子进程。
 - 本机热点缓存与长连接预热：`projectEnvironment` 改为并发扫描并基于文件/目录校验缓存（热命中约 2 ms，规则增删改立即失效）；缓存 `Export-CodexHostBridgeContext.ps1` 与 30 秒只读健康检查；通过 CodexHost 0.35.1 官方 `warmup` 钩子静默预热 SSH 长连接并缓存 5 分钟健康检查。
 
-**可选扩展（0.5.0）**
+**可选扩展（0.5.1）**
 
+- 修复悬浮连接状态挂件可能漂移到右上角并与窗口标题栏关闭按钮（`×`）重叠后无法拖出的问题：新增顶部标题栏/窗口按钮安全区避让（适配 Windows 独立桌面壳 `#codexhost-win-caption`、Electron `titleBarOverlay` 与 macOS 红绿灯）、改为贴边锚定并在最小化或窗口缩放时不覆写坐标、为胶囊与卡片补充 `-webkit-app-region: no-drag`，并在启动时自动将此前卡在标题栏禁区的旧坐标复位回右下角。
 - 扩展升级至 `0.5.0`（`manifestVersion: 2`）：采用 **青瓷云桥（Porcelain Teal × Terracotta）** 界面风格与 **暖象牙 Clawd 云桥** 全新图标，全面适配明/暗色主题；移除独占槽位 `sidebar.thread-badge`（与「侧栏委派树」零冲突）与重复标题栏。
 - **全线路并发测速与一键切换首选线路**：`bridge.probe` 并发探测全部已配置 SSH 线路，同时测出**冷握手耗时**与**连接后真实对话往返延迟（ms）**并标出最快线路；管理页 Hero 面板支持一键点击任意线路设为首选（`bridge.route.select`，掉线仍自动容灾切换）。
 - **零子进程状态直读、单次会话拉取与真实标题清洗**：`backend.mjs` 进程内直读状态（`< 1 ms`，0 子进程开销）并缓存会话/状态实现管理页秒开；`sessions.list` 支持 `scope: "all"` 单次 SSH 同时拉回活动与归档会话；`session_inventory.py` 自动剥离桥接系统上下文前缀，直接显示用户真实首条消息标题。

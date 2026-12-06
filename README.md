@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Plugin-v0.17.0-0f766e?style=flat-square" alt="Plugin v0.17.0">
-  <img src="https://img.shields.io/badge/Extension-v0.5.0-c2410c?style=flat-square" alt="Extension v0.5.0">
+  <img src="https://img.shields.io/badge/Extension-v0.5.1-c2410c?style=flat-square" alt="Extension v0.5.1">
   <img src="https://img.shields.io/badge/Host-CodexHost%200.20%2B-1e293b?style=flat-square" alt="CodexHost 0.20+">
   <img src="https://img.shields.io/badge/License-LGPL--3.0-475569?style=flat-square" alt="LGPL-3.0">
   <a href="https://qm.qq.com/q/o5UsgAevde"><img src="https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-868912164-12b7f5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ交流群 868912164"></a>
@@ -59,7 +59,7 @@
 - **原生附件与多模态**：支持 CodexHost 原生拖入/粘贴图片（VPS 端 0.22.0+ 作为原生图片块提交）与 PDF 读取，支持按会话内容哈希复用缓存；视频等任务由 Claude 调用本机工具处理。
 - **完整宿主协作**：支持冷读历史、草稿预热、多计费源与用量查询、会话续接与 fork、Agent 委派、群聊协作、原生计划面板，以及可选接入 Tavily（VPS）与 Playwright（本机隔离浏览器）。
 
-### 3. 可选扩展：VPS 会话管理与线路测速（v0.5.0）
+### 3. 可选扩展：VPS 会话管理与线路测速（v0.5.1）
 可选安装仓库自带的 [extension/](extension/) 扩展（支持 CodexHost Desktop 与 Web、自适应明/暗色主题，不装也不影响桥接核心功能）：
 - **全线路并发测速与一键切换**：同时测出各条 SSH 线路的冷握手耗时与真实对话往返延迟（ms），一键切换首选线路。
 - **VPS 会话生命周期管理**：按项目与闲置天数筛选，安全归档（带 SHA-256 清单，可恢复）、恢复与永久删除，自动清洗真实聊天标题，支持 CodexHost 原生导入。

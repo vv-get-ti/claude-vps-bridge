@@ -3,6 +3,7 @@
   position: fixed;
   z-index: 2147483000;
   pointer-events: none;
+  scroll-padding-top: env(titlebar-area-height, 0px);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", system-ui, sans-serif;
   font-size: 11px;
   line-height: 1.35;
@@ -21,6 +22,7 @@
   --cvbw-btn-hover: rgba(255, 255, 255, 0.14);
   --cvbw-clay: #d97757;
   --cvbw-clay-hover: #e58667;
+  --cvbw-focus: #90e6dc;
   --cvbw-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 .cvbw[data-theme="light"] {
@@ -35,10 +37,13 @@
   --cvbw-btn-hover: rgba(20, 38, 48, 0.11);
   --cvbw-clay: #193b45;
   --cvbw-clay-hover: #214e5b;
+  --cvbw-focus: #006b81;
   --cvbw-shadow: 0 8px 22px rgba(20, 38, 48, 0.16);
 }
 .cvbw-pill {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -66,6 +71,11 @@
   opacity: 1;
   border-color: #90e6dc;
 }
+.cvbw-pill:focus-visible {
+  opacity: 1;
+  outline: 2px solid #90e6dc;
+  outline-offset: 2px;
+}
 .cvbw-pill:active { cursor: grabbing; opacity: 1; }
 .cvbw-pill-mini { width: 22px; height: 22px; padding: 0; }
 .cvbw-pill-text { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -84,6 +94,8 @@
 
 .cvbw-card {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   position: absolute;
   width: 274px;
   max-width: calc(100vw - 24px);
@@ -145,8 +157,12 @@
   cursor: pointer;
 }
 .cvbw-btn:hover:not(:disabled) { background: var(--cvbw-btn-hover); }
+.cvbw-btn:focus-visible { outline: 2px solid var(--cvbw-focus); outline-offset: 2px; }
 .cvbw-btn-primary { background: var(--cvbw-clay); color: #ffffff; }
 .cvbw-btn-primary:hover:not(:disabled) { background: var(--cvbw-clay-hover); }
 .cvbw-btn:disabled { opacity: 0.55; cursor: default; }
 .cvbw-btn-ghost { background: transparent; color: var(--cvbw-card-muted); padding: 4px 6px; }
 .cvbw-btn-ghost:hover:not(:disabled) { color: var(--cvbw-card-text); background: var(--cvbw-btn-bg); }
+@media (prefers-reduced-motion: reduce) {
+  .cvbw-pill { transition: none; }
+}
